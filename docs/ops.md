@@ -124,6 +124,31 @@ in to keep it that way.
    again with "marigold" 4.0 s after `docker restart neroka` (issued 13:18:27, healthy
    13:18:32), the window being read from Discord. Webhook deleted (204).
 
+## Switching the persona
+
+The service takes its prompt from `<data>/persona/system.md` when that file exists and is
+not blank, and otherwise from the prompt embedded in the image; the log line `persona
+loaded` names the source, and the start-up notice shows it.
+
+- Now: the full prompt is deployed as the file override, installed from the repository
+  (`git show <commit>:internal/persona/neroka.md`), on 19 December 2026 at 13:41 UTC:
+
+  ```sh
+  scp system.md root@neroka.bot:/tmp/system.md
+  ssh root@neroka.bot 'install -d -o 10001 -g 10001 -m 0750 /opt/neroka/data/persona &&
+    install -o 10001 -g 10001 -m 0640 /tmp/system.md /opt/neroka/data/persona/system.md &&
+    rm /tmp/system.md && docker restart neroka'
+  ```
+
+  Log: `persona loaded … "source":"/data/persona/system.md"`; container healthy 6 s after
+  the restart.
+- Later, once an image with the prompt embedded is published: set `NEROKA_PERSONA=neroka` in
+  `infra/compose/.env`, `tofu apply`, then delete the override file.
+- Rollback: `ssh root@neroka.bot 'rm /opt/neroka/data/persona/system.md && docker restart
+  neroka'`. The next start falls back to the embedded prompt.
+
+A change to the prompt file is not seen by OpenTofu; it goes in by hand, as above.
+
 ## Image tools (not deployed yet)
 
 The assets of `loupe`, `photobooth` and `mimic` are in `/opt/neroka/data/assets`
