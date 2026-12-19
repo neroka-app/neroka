@@ -200,6 +200,7 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
+          set -o pipefail
           API=https://discord.com/api/v10
           bot() { curl -sS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" "$@"; }
           api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
