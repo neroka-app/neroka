@@ -88,6 +88,23 @@ type Input struct {
 	Modifiers        *bool    `description:"Add random modifiers (camera, light, mood, weather, wardrobe). Default: on."                                                                                                         json:"modifiers,omitempty"`
 	Review           bool     `description:"Also score the picture and regenerate it under 80. Slower and dearer: only when asked."                                                                                              json:"review,omitempty"`
 	DryRun           bool     `description:"Plan the prompt and order no image."                                                                                                                                                 json:"dry_run,omitempty"`
+	// StateIdentity is an experiment switch of the developer command: the
+	// prompt names her hair and eye colour besides the references. The
+	// service leaves it off.
+	StateIdentity bool `json:"state_identity,omitempty"`
+}
+
+// The experiment switch StateIdentity: the plan request names her hair and
+// eyes, and the prompt carries them when the plan leaves them out.
+const (
+	identityRequest  = "Identity, stated in the prompt itself and not left to the reference images: her hair is copper red, her eyes are blue."
+	identitySentence = "Identity: the woman has copper red hair and blue eyes."
+)
+
+// statesIdentity reports whether a prompt names her hair and her eyes.
+func statesIdentity(prompt string) bool {
+	prompt = strings.ToLower(prompt)
+	return strings.Contains(prompt, "copper") && strings.Contains(prompt, "blue")
 }
 
 // Photobooth is the tool.
@@ -181,10 +198,14 @@ func (b *Photobooth) Run(ctx context.Context, in Input) Result {
 	for _, m := range chosen {
 		out.Modifiers = append(out.Modifiers, m.Category+"/"+m.ID)
 	}
+	request := out.Wish
+	if in.StateIdentity {
+		request += "\n" + identityRequest
+	}
 	messages := []nanogpt.Message{
 		nanogpt.Text("system", b.system),
 		nanogpt.Text("user", assets.Render(b.user, map[string]string{
-			"{{REQUEST}}":    out.Wish,
+			"{{REQUEST}}":    request,
 			"{{EXPRESSION}}": expression,
 			"{{MODIFIERS}}":  modifierBlock(chosen),
 		}, "{{EXPRESSION}}")),
@@ -200,6 +221,9 @@ func (b *Photobooth) Run(ctx context.Context, in Input) Result {
 	prompt := promptcheck.NormalizeRatio(plan.Prompt, out.AspectRatio)
 	if !strings.Contains(strings.ToLower(prompt), strings.ToLower(out.Expression)) {
 		prompt = promptcheck.Append(prompt, "Expression: "+strings.Trim(out.Expression, ". ")+".")
+	}
+	if in.StateIdentity && !statesIdentity(prompt) {
+		prompt = promptcheck.Append(prompt, identitySentence)
 	}
 	out.Prompt = promptcheck.Constrain(prompt)
 	refs, unknown := tools.SelectRefs(b.refs, in.Refs, promptcheck.Strings(plan.Fields, "refs"))

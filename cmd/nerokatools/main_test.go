@@ -133,6 +133,29 @@ func TestCommand(t *testing.T) {
 	}
 }
 
+// The experiment switches reach the tool: extra references are attached
+// beside the face, and her hair and eyes are named in the plan request and
+// so in the prompt.
+func TestPhotoboothExperimentSwitches(t *testing.T) {
+	f := tooltest.New(t, []tooltest.ChatStep{{Content: plan}, {Content: plan}}, nil)
+	p := point(t, f, "test-key")
+	tooltest.Write(t, filepath.Join(p.data, "assets"))
+	if _, err := command(t, "refs", "lock"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	printed, err := command(t, "photobooth", "--dry-run", "--extra-refs", "body", "--state-identity", "me on a rooftop")
+	if err != nil || !strings.HasPrefix(printed.out, "planned, no image ordered. Prompt: ") || !strings.Contains(printed.out, "copper red hair and blue eyes") {
+		t.Fatalf("dry run: %q, %v", printed.out, err)
+	}
+	if asked := f.ChatRequests()[0].Messages[1].Text(); !strings.Contains(asked, "copper red") || !strings.Contains(asked, "blue") {
+		t.Errorf("the plan request does not name her hair and eyes: %q", asked)
+	}
+	printed, err = command(t, "photobooth", "--json", "--dry-run", "--extra-refs", "body", "--state-identity", "me on a rooftop")
+	if err != nil || !strings.Contains(printed.out, `"face"`) || !strings.Contains(printed.out, `"body"`) || !strings.Contains(printed.out, "copper red hair and blue eyes") {
+		t.Fatalf("--json: %q, %v", printed.out, err)
+	}
+}
+
 func TestTraceRecordsExchanges(t *testing.T) {
 	f := tooltest.New(t, []tooltest.ChatStep{{Content: "Seen."}}, nil)
 	p := point(t, f, "test-key")
