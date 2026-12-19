@@ -32,11 +32,24 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: report
         run: npx --yes actions-up@2.1.0 --json --min-age 3 --style sha > report.json
+      - name: summary
+        run: |
+          jq -r '.actions[] | select(.hasUpdate) | "\(.name ?? .repository ?? .uses): \(.currentVersion) -> \(.latestVersion)"' report.json >> "$GITHUB_STEP_SUMMARY" || true
+      - name: token
+        env:
+          ACTIONS_UP_TOKEN: ${{ secrets.ACTIONS_UP_TOKEN }}
+        run: |
+          test -n "$ACTIONS_UP_TOKEN" || {
+            echo "::error::secret ACTIONS_UP_TOKEN is not set. Pushing the pin updates needs a fine-grained token with Contents, Pull requests and Workflows set to write on this repository, stored as the secret ACTIONS_UP_TOKEN; this run only reports."
+            exit 1
+          }
       - name: update pins
         run: npx --yes actions-up@2.1.0 --yes --min-age 3 --style sha
       - name: changed?
