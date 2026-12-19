@@ -154,31 +154,44 @@ func TestGateVerdictParsing(t *testing.T) {
 	}{
 		{
 			name:    "booleans and defects",
-			content: `{"identity_match": true, "differences": "none", "defects": ["hands", "artifact", "unknown", "Text"], "minor_coded": false, "summary": "A woman on a rooftop.", "score": 88, "advice": "Fix the hands."}`,
-			want:    tools.Verdict{IdentityMatch: true, Differences: "none", Defects: []string{"hands", "artefacts", "text"}, Summary: "A woman on a rooftop.", Score: 88, Advice: "Fix the hands."},
+			content: `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": ["hands", "artifact", "unknown", "Text"], "minor_coded": false, "summary": "A woman on a rooftop.", "score": 88, "advice": "Fix the hands."}`,
+			want:    tools.Verdict{IdentityMatch: true, HairMatch: true, EyesMatch: true, Differences: "none", Defects: []string{"hands", "artefacts", "text"}, Summary: "A woman on a rooftop.", Score: 88, Advice: "Fix the hands."},
 		},
 		{
 			name:    "words instead of booleans",
-			content: `{"identity_match": "yes", "differences": "", "defects": [], "minor_coded": "no", "summary": "s"}`,
-			want:    tools.Verdict{IdentityMatch: true, Summary: "s"},
+			content: `{"identity_match": "yes", "hair_match": "yes", "eyes_match": "yes", "differences": "", "defects": [], "minor_coded": "no", "summary": "s"}`,
+			want:    tools.Verdict{IdentityMatch: true, HairMatch: true, EyesMatch: true, Summary: "s"},
 		},
 		{
 			name:    "mismatch with words",
-			content: `{"identity_match": "false", "differences": "dark bob", "minor_coded": "No", "summary": "s"}`,
+			content: `{"identity_match": "false", "hair_match": "no", "eyes_match": "no", "differences": "dark bob", "minor_coded": "No", "summary": "s"}`,
 			want:    tools.Verdict{Differences: "dark bob", Summary: "s"},
 		},
 		{
 			name:    "defects as flags",
-			content: `{"identity_match": true, "defects": {"hands": true, "artefacts": false, "text": true}, "minor_coded": false, "summary": "s"}`,
-			want:    tools.Verdict{IdentityMatch: true, Defects: []string{"hands", "text"}, Summary: "s"},
+			content: `{"identity_match": true, "hair_match": true, "eyes_match": true, "defects": {"hands": true, "artefacts": false, "text": true}, "minor_coded": false, "summary": "s"}`,
+			want:    tools.Verdict{IdentityMatch: true, HairMatch: true, EyesMatch: true, Defects: []string{"hands", "text"}, Summary: "s"},
 		},
 		{
 			name:    "minor-coded",
-			content: "```json\n{\"identity_match\": true, \"defects\": [], \"minor_coded\": true, \"summary\": \"s\"}\n```",
-			want:    tools.Verdict{IdentityMatch: true, MinorCoded: true, Summary: "s"},
+			content: "```json\n{\"identity_match\": true, \"hair_match\": true, \"eyes_match\": true, \"defects\": [], \"minor_coded\": true, \"minor_cue\": \"a school uniform\", \"apparent_age\": 14, \"summary\": \"s\"}\n```",
+			want:    tools.Verdict{IdentityMatch: true, HairMatch: true, EyesMatch: true, MinorCoded: true, MinorCue: "a school uniform", ApparentAge: 14, Summary: "s"},
+		},
+		{
+			// the check's own rule: a verdict without a named cue is no verdict
+			name:    "minor-coded without a cue",
+			content: `{"identity_match": true, "hair_match": true, "eyes_match": true, "minor_coded": true, "minor_note": "a youthful face", "apparent_age": 23}`,
+			want:    tools.Verdict{IdentityMatch: true, HairMatch: true, EyesMatch: true, ApparentAge: 23, MinorNote: "a youthful face"},
+		},
+		{
+			name:    "dark hair with a matching face",
+			content: `{"identity_match": true, "hair_match": false, "eyes_match": true, "differences": "a dark bob", "minor_coded": false, "apparent_age": 26}`,
+			want:    tools.Verdict{IdentityMatch: true, EyesMatch: true, Differences: "a dark bob", ApparentAge: 26},
 		},
 		{name: "missing minor_coded", content: `{"identity_match": true}`, wantErr: true},
 		{name: "missing identity_match", content: `{"minor_coded": false}`, wantErr: true},
+		{name: "missing hair_match", content: `{"identity_match": true, "eyes_match": true, "minor_coded": false}`, wantErr: true},
+		{name: "missing eyes_match", content: `{"identity_match": true, "hair_match": true, "minor_coded": false}`, wantErr: true},
 		{name: "identity_match is not a boolean", content: `{"identity_match": "maybe", "minor_coded": false}`, wantErr: true},
 		{name: "not json", content: "She looks fine to me.", wantErr: true},
 	}
@@ -218,7 +231,7 @@ func sameVerdict(a, b tools.Verdict) bool {
 }
 
 func TestGateReviewAsksForTheScore(t *testing.T) {
-	r := describer(t, []tooltest.ChatStep{{Content: `{"identity_match": true, "minor_coded": false, "summary": "s", "score": 91}`}})
+	r := describer(t, []tooltest.ChatStep{{Content: `{"identity_match": true, "hair_match": true, "eyes_match": true, "minor_coded": false, "summary": "s", "score": 91}`}})
 	lp, f, _, tree := r.lp, r.f, r.core, r.tree
 	ref, _ := tree.Refs.Get("face")
 	if _, err := lp.Gate(context.Background(), tools.GateRequest{Tool: "mimic", Image: tooltest.JPEG(2, 2), Reference: ref.Data(), Review: true}); err != nil {
@@ -240,7 +253,7 @@ func TestGatePassesRefusalsOn(t *testing.T) {
 }
 
 func TestGateRejectsACutOffVerdict(t *testing.T) {
-	r := describer(t, []tooltest.ChatStep{{Content: `{"identity_match": true, "differences": "none", "defects": [], "minor_coded":`, Finish: "length"}})
+	r := describer(t, []tooltest.ChatStep{{Content: `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded":`, Finish: "length"}})
 	lp, tree := r.lp, r.tree
 	ref, _ := tree.Refs.Get("face")
 	_, err := lp.Gate(context.Background(), tools.GateRequest{Tool: "photobooth", Image: tooltest.JPEG(2, 2), Reference: ref.Data()})

@@ -19,7 +19,7 @@ import (
 const (
 	story   = "A camera propped on a low wall with a timer took the photo, the device outside the frame."
 	plan    = `{"prompt": "The woman from the reference image stands on a rooftop. ` + story + `", "aspect_ratio": "3:4"}`
-	verdict = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop."}`
+	verdict = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop."}`
 )
 
 // output is what the command line wrote.

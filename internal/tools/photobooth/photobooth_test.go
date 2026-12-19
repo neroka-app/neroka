@@ -24,8 +24,8 @@ const (
 	goodPlan  = `{"prompt": "The woman from the reference image stands on a rooftop at golden hour. ` + story + `", "aspect_ratio": "3:4", "expression": "soft smile"}`
 	badPlan   = `{"prompt": "His hands on her hips on a rooftop. ` + story + `"}`
 	classPlan = `{"prompt": "The woman from the reference image waits in a classroom after dark. ` + story + `"}`
-	passGate  = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop at dusk."}`
-	failGate  = `{"identity_match": false, "differences": "dark bob and brown eyes", "defects": [], "minor_coded": false, "summary": "A stranger on a rooftop."}`
+	passGate  = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop at dusk."}`
+	failGate  = `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "dark bob and brown eyes", "defects": [], "minor_coded": false, "summary": "A stranger on a rooftop."}`
 )
 
 const wish = "me on a rooftop at golden hour"
@@ -295,7 +295,7 @@ func TestPhotoboothIdentityMismatchIsNotSent(t *testing.T) {
 }
 
 func TestPhotoboothDeletesAMinorCodedImage(t *testing.T) {
-	minor := `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": true, "summary": "A person in a school uniform in a classroom."}`
+	minor := `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": true, "minor_cue": "a school uniform", "apparent_age": 14, "summary": "A person in a school uniform in a classroom."}`
 	r := booth(t, []tooltest.ChatStep{{Content: goodPlan}, {Content: minor}},
 		[]tooltest.ImageStep{{Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}}, tooltest.Rule{})
 	pb, f, _, data := r.pb, r.f, r.data, r.data
@@ -433,7 +433,7 @@ func TestPhotoboothDryRun(t *testing.T) {
 }
 
 func TestPhotoboothTextStaysShort(t *testing.T) {
-	longGate := `{"identity_match": false, "differences": "` + strings.Repeat("detail ", 200) + `", "minor_coded": false}`
+	longGate := `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "` + strings.Repeat("detail ", 200) + `", "minor_coded": false}`
 	r := booth(t,
 		[]tooltest.ChatStep{{Content: goodPlan}, {Content: longGate}, {Content: longGate}, {Content: longGate}},
 		[]tooltest.ImageStep{picture(), picture(), picture()}, tooltest.Rule{})

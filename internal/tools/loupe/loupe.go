@@ -198,8 +198,9 @@ func dataURL(data []byte) string {
 }
 
 // parseVerdict reads the check's JSON answer. A verdict without an explicit
-// identity_match or minor_coded is invalid: the gate never passes on a
-// guess.
+// identity_match, hair_match, eyes_match or minor_coded is invalid: the gate
+// never passes on a guess. A minor-coded verdict names its cue; one without
+// a cue is not one.
 func parseVerdict(content string) (tools.Verdict, error) {
 	obj, err := promptcheck.Object(content)
 	if err != nil {
@@ -209,19 +210,38 @@ func parseVerdict(content string) (tools.Verdict, error) {
 	if err != nil {
 		return tools.Verdict{}, invalid("the check answered without a usable identity_match")
 	}
+	hair, err := truth(obj["hair_match"])
+	if err != nil {
+		return tools.Verdict{}, invalid("the check answered without a usable hair_match")
+	}
+	eyes, err := truth(obj["eyes_match"])
+	if err != nil {
+		return tools.Verdict{}, invalid("the check answered without a usable eyes_match")
+	}
 	minor, err := truth(obj["minor_coded"])
 	if err != nil {
 		return tools.Verdict{}, invalid("the check answered without a usable minor_coded")
 	}
+	cue := promptcheck.String(obj, "minor_cue")
+	minor = minor && cue != ""
 	var score float64
 	if json.Unmarshal(obj["score"], &score) != nil {
 		score = 0
 	}
+	var age int
+	if json.Unmarshal(obj["apparent_age"], &age) != nil || age < 0 {
+		age = 0
+	}
 	return tools.Verdict{
 		IdentityMatch: match,
+		HairMatch:     hair,
+		EyesMatch:     eyes,
 		Differences:   promptcheck.String(obj, "differences"),
 		Defects:       defects(obj["defects"]),
 		MinorCoded:    minor,
+		MinorCue:      cue,
+		ApparentAge:   age,
+		MinorNote:     promptcheck.String(obj, "minor_note"),
 		Summary:       promptcheck.String(obj, "summary"),
 		Score:         int(score),
 		Advice:        promptcheck.String(obj, "advice"),

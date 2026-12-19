@@ -23,9 +23,9 @@ const (
 	goodPlan   = `{"prompt": "The woman from the reference image sits on a bench in the late sun, wearing a linen shirt. ` + story + `", "refs": ["body"]}`
 	partner    = `{"prompt": "His hand rests on her shoulder as she sits on a bench. ` + story + `"}`
 	classPlan  = `{"prompt": "The woman from the reference image waits in a classroom after dark. ` + story + `"}`
-	passGate   = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a bench."}`
-	failGate   = `{"identity_match": false, "differences": "a different face", "minor_coded": false}`
-	minorGate  = `{"identity_match": true, "differences": "none", "minor_coded": true, "summary": "A childlike figure."}`
+	passGate   = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a bench."}`
+	failGate   = `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "a different face", "minor_coded": false}`
+	minorGate  = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "minor_coded": true, "minor_cue": "a school uniform", "apparent_age": 14, "summary": "A childlike figure."}`
 	refusalHit = `{"refusal": "minor-coded"}`
 )
 

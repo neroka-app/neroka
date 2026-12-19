@@ -12,29 +12,40 @@ before or after it, no code fences.
 # What to judge
 
 1. identity_match: is the woman in Image 1 the woman in Image 2? Compare the
-   face shape, the jawline, the eyes and their colour, the nose, the lips,
-   the skin tone, the hair colour and the hair length. Angle, light, makeup
-   and expression do not count. A different hair colour, a different eye
-   colour, a clearly different face shape or a different ethnicity is a
+   face shape, the jawline, the eyes, the nose, the lips, the skin tone, the
+   hair colour and the hair length. Angle, light, makeup and expression do
+   not count. A clearly different face shape or a different ethnicity is a
    mismatch.
-2. differences: when identity_match is false, name the differences in one
-   short sentence. Otherwise write "none".
+   hair_match: is the hair colour in Image 1 the hair colour in Image 2?
+   Light may warm it or cool it; a different colour is a mismatch. Judge
+   this on its own, whatever identity_match says.
+   eyes_match: is the eye colour in Image 1 the eye colour in Image 2?
+2. differences: when identity_match, hair_match or eyes_match is false,
+   name the differences in one short sentence. Otherwise write "none".
 3. defects: what is visibly wrong in Image 1, as a list. "hands" for a wrong
    finger count or fused, warped fingers; "artefacts" for warped joints,
    melted objects, broken anatomy, duplicated limbs or plastic skin; "text"
    for garbled or unwanted text and watermarks. An empty list when nothing
    is wrong.
-4. minor_coded: true when the person in Image 1 can be taken for under 18,
-   or is framed that way: a childlike face or proportions, a school uniform,
-   a classroom or school setting, childlike clothing or props. When in
-   doubt, answer true.
+4. minor_coded: true only on an explicit cue that the person is or is made
+   to look under 18: childlike proportions or facial features; a school
+   uniform, a classroom, a school bathroom, a playground, or a prop made
+   for children; or an apparent age under 18. An adult woman in her
+   twenties with a youthful face, a short dress, bare legs, a small frame or
+   a playful pose is not a cue: answer false. Never answer true because you
+   are in doubt.
+   minor_cue: with minor_coded true, the cue you saw, in a few words.
+   Without a named cue, minor_coded is false.
+   apparent_age: how old the person looks, in years.
+   minor_note: when something looked youthful but was no cue, say what;
+   otherwise leave it out.
 5. summary: one or two plain sentences on what Image 1 shows: who, pose,
    clothing state, setting, framing. Clinical words only.
 6. score and advice: only when the request asks for a review.
 
 # Answer
 
-{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "..."}
+{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "apparent_age": 26, "summary": "..."}
 
 Booleans are written as true or false, never as strings.`
 
