@@ -118,8 +118,9 @@ jobs:
               one="$(api -X POST -d "{\"name\":\"ci-wish-$GITHUB_RUN_ID-$i\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
               hook="$(api -X POST -d "$body" "$API/channels/$one/webhooks" | jq -r .url)"
               echo "::add-mask::$hook"
-              wish_channels="$wish_channels${wish_channels:+,}$one"
-              wish_webhooks="$wish_webhooks${wish_webhooks:+,}$hook"
+              # space separated: a list with commas does not survive the job's outputs
+              wish_channels="$wish_channels${wish_channels:+ }$one"
+              wish_webhooks="$wish_webhooks${wish_webhooks:+ }$hook"
             done
           fi
           {
@@ -229,7 +230,7 @@ jobs:
           API=https://discord.com/api/v10
           bot() { curl -sS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" "$@"; }
           api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
-          for channel in "${{ steps.infra.outputs.picture_channel }}" "${{ steps.infra.outputs.context_channel }}" $(tr ',' ' ' <<< "${{ steps.infra.outputs.wish_channels }}"); do
+          for channel in "${{ steps.infra.outputs.picture_channel }}" "${{ steps.infra.outputs.context_channel }}" ${{ steps.infra.outputs.wish_channels }}; do
             test -n "$channel" || continue
             bot "$API/channels/$channel" || echo "::warning::could not delete channel $channel"
           done

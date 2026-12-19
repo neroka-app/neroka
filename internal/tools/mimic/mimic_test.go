@@ -23,9 +23,9 @@ const (
 	goodPlan   = `{"prompt": "The woman from the reference image sits on a bench in the late sun, wearing a linen shirt. ` + story + `", "refs": ["body"]}`
 	partner    = `{"prompt": "His hand rests on her shoulder as she sits on a bench. ` + story + `"}`
 	classPlan  = `{"prompt": "The woman from the reference image waits in a classroom after dark. ` + story + `"}`
-	passGate   = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a bench."}`
-	failGate   = `{"identity_match": false, "differences": "a different face", "minor_coded": false}`
-	minorGate  = `{"identity_match": true, "differences": "none", "minor_coded": true, "summary": "A childlike figure."}`
+	passGate   = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a bench."}`
+	failGate   = `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "a different face", "minor_coded": false}`
+	minorGate  = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "minor_coded": true, "minor_cue": "a school uniform", "apparent_age": 14, "summary": "A childlike figure."}`
 	refusalHit = `{"refusal": "minor-coded"}`
 )
 
@@ -253,7 +253,7 @@ func TestMimicGate(t *testing.T) {
 		{name: "identity mismatch is not sent",
 			chat:   []tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: failGate}, {Content: failGate}},
 			images: []tooltest.ImageStep{{Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}, {Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}, {Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}},
-			code:   tools.CodeIdentityMismatch, calls: 3},
+			code:   tools.CodeIdentityMismatch, calls: tools.MaxRegenerations + 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

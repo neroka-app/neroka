@@ -199,13 +199,19 @@ One line per turn, written when the answer has been sent:
 
     {"time":"…T14:25:45.898793881Z","level":"INFO","msg":"turn","window_messages":6,"window_chars":350,"tool_calls":0,"cached_prompt_tokens":0,"channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","latency":3482566433,"reply_message_id":"1583852849320955965"}
 
-- `outcome` is `reply`, `off` (outside her channels), `tool` (she called a tool instead),
-  `blocked` (the policy hook refused), `policy_denied`, `window_failed`,
-  `textual_tool_call`.
+- `outcome` is `reply`; `off` (outside her channels, or a picture asked for while the
+  picture tools are off: her line says which); `policy` (the hard rule refused before the
+  model was asked); `blocked` and `failed` (the model was blocked or failed; she said so); `busy` (the
+  turn before hers in the channel was still running after 45 seconds; she said so, and
+  nothing else); and, for a turn that ran an image tool, what reached the channel:
+  `picture`, `description` (what she said about a picture he sent), `refusal` (the tool
+  refused and sent the line with the reason) or `failure` (the tool failed and sent the
+  line with the reason).
 - `latency` is in nanoseconds: 3482566433 is 3.5 s from the message to the first reply sent.
 - `window_messages` and `window_chars` are the conversation window the model was given;
-  `tool_calls` how many tool calls the turn made; `cached_prompt_tokens` the prompt tokens
-  the provider served from its cache.
+  `tool_calls` how many calls the model made; a turn that used a tool has at least 1,
+  the call that ended the turn included; `cached_prompt_tokens` the prompt tokens the
+  provider served from its cache.
 - `author` is the display name of the sender, a webhook name for probes.
 - `reply_message_id` is the first message she sent; a turn of several lines logs one line
   per message sent, all with the same `message_id`.
@@ -215,19 +221,24 @@ Its shadow, logged for every turn at `WARN` whatever the outcome:
     {"time":"…T14:25:45.265384314Z","level":"WARN","msg":"turn_detail","channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","reason":""}
 
 `reason` is empty on a normal answer and otherwise the detail of the outcome: the policy
-hook's reason, the window error, the tool's name, `hangul_persisted`, `broken_answer`.
+hook's reason, the window error, `textual_tool_call` and the tool's name (the model wrote
+the call as text and the harness ran it), `picture_fallback` (the model answered a wish for
+a picture with talk alone and the harness ordered the picture),
+`tool call rendered as text was withheld`, `hangul_persisted`, `broken_answer`.
 
-Tool lines exist in the code but not yet in the running image; they appear with the build
-that wires the picture tools: `INFO "tool read"` (a lookup of earlier messages:
-`channel_id`, `before`, `limit`, `count`) and `INFO "image tool"` (`tool`,
-`channel_id`, `ok`, `reason_code`, `cost_usd`, `latency_ms`; a lookup adds `request_id`).
-Until then the cost of the tools is only in the ledger,
+Tool lines: `INFO "tool read"` (a lookup of earlier messages: `channel_id`, `before`,
+`limit`, `count`) and one `INFO "image tool"` per image tool call (`tool`, `channel_id`,
+`ok`, `reason_code`, `cost_usd`, `latency_ms`; a picture adds `request_ids`, the provider's
+ids of its image calls, a lookup adds `request_id`; a failure adds `reason`, the provider's
+words, and `provider_request_id`). The cost is also in the ledger,
 `/opt/neroka/data/ledger/<UTC day>.json`.
 
-Send failures and refusals, all `WARN` with an `err` field: `acknowledgement not sent`,
-`picture not sent`, `reason not sent`, `line not sent`, `tool read failed`, `inbound picture
-not kept`. `ERROR` has one source, the health endpoint (`health: write response`); anything
-else that goes wrong is a `WARN` with a reason.
+Send failures, all `WARN` with an `err` field: `acknowledgement not sent`,
+`result not sent` (a picture or a reason line, after three tries), `tool read failed`,
+`inbound picture not kept`. `ERROR` has two sources: the health endpoint (`health: write
+response`) and `tool call rendered as text was withheld`, a bug in what the model wrote
+that never reached the channel (the text is in `text`); anything else that goes wrong is a
+`WARN` with a reason.
 
 ### What is healthy
 
@@ -240,8 +251,9 @@ and its `turn_detail` twin with an empty `reason`; and nothing above `WARN`. Sev
 - A question she did not answer: find her `message_id` in a `turn` line. No line: the router
   dropped it (not her channel, another bot, herself). `outcome` other than `reply`: read it
   and the `reason` of the `turn_detail` line.
-- `outcome: tool` with no `image tool` line after it: the tool was disabled, most likely no
-  `NEROKA_NANOGPT_API_KEY`, or the assets failed to load; the reply she sent says which.
+- `outcome: off` with her line about pictures being off: the tools are disabled, most likely
+  no `NEROKA_NANOGPT_API_KEY`, or the assets failed to load (`image tools` at start-up says
+  which).
 - `image tool` with `ok: false`: `reason_code` names the cause (`refused_by_provider`,
   `timeout`, `rate_limit…`, `spend_cap`, `policy`, `gate_failed`, `assets_changed`, …).
   With `ok: true` the cost is in `cost_usd`; a missing cost is a failed check.

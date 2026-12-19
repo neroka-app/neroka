@@ -36,9 +36,9 @@ var wishes = []string{
 // NEROKA_INTEGRATION_WISH_CHANNELS and NEROKA_INTEGRATION_WISH_WEBHOOKS
 // name one channel and one webhook per wish, all served by the instance.
 func TestTenPictureWishes(t *testing.T) {
-	channels := strings.Split(os.Getenv("NEROKA_INTEGRATION_WISH_CHANNELS"), ",")
-	webhooks := strings.Split(os.Getenv("NEROKA_INTEGRATION_WISH_WEBHOOKS"), ",")
-	if len(channels) != len(wishes) || len(webhooks) != len(wishes) || channels[0] == "" {
+	channels := strings.Fields(os.Getenv("NEROKA_INTEGRATION_WISH_CHANNELS"))
+	webhooks := strings.Fields(os.Getenv("NEROKA_INTEGRATION_WISH_WEBHOOKS"))
+	if len(channels) != len(wishes) || len(webhooks) != len(wishes) {
 		t.Skipf("NEROKA_INTEGRATION_WISH_CHANNELS and NEROKA_INTEGRATION_WISH_WEBHOOKS do not name %d channels", len(wishes))
 	}
 	requireEnv(t)

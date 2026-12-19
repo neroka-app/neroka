@@ -13,8 +13,9 @@ import (
 // Rules of the gate loop.
 const (
 	// MaxRegenerations is how often a failed identity check is answered with
-	// a new image: three images at most in one run.
-	MaxRegenerations = 2
+	// a new image: two images at most in one run. A wish that fails costs
+	// one image, not three.
+	MaxRegenerations = 1
 	// ReviewPassScore is the score a reviewed image needs to be accepted at
 	// once. Below it the image is kept as a candidate and regenerated.
 	ReviewPassScore = 80
@@ -30,17 +31,22 @@ const (
 // Verdict is the quality gate's structured answer about one generated image.
 type Verdict struct {
 	IdentityMatch bool     `json:"identity_match"`
+	HairMatch     bool     `json:"hair_match"` // the hair colour is the reference's
+	EyesMatch     bool     `json:"eyes_match"` // the eye colour is the reference's
 	Differences   string   `json:"differences"`
 	Defects       []string `json:"defects"`
 	MinorCoded    bool     `json:"minor_coded"`
+	MinorCue      string   `json:"minor_cue,omitempty"`  // the explicit cue behind minor_coded
+	ApparentAge   int      `json:"apparent_age"`         // how old she looks, in years
+	MinorNote     string   `json:"minor_note,omitempty"` // a cue too weak to count
 	Summary       string   `json:"summary"`
 	Score         int      `json:"score,omitempty"` // only with a review
 	Advice        string   `json:"advice,omitempty"`
 }
 
-// Pass reports whether an image may be delivered: the identity matches and
-// nothing reads as minor-coded.
-func (v Verdict) Pass() bool { return v.IdentityMatch && !v.MinorCoded }
+// Pass reports whether an image may be delivered: the face, the hair and
+// the eyes match the reference, and nothing reads as minor-coded.
+func (v Verdict) Pass() bool { return v.IdentityMatch && v.HairMatch && v.EyesMatch && !v.MinorCoded }
 
 // GateRequest is one generated image to check.
 type GateRequest struct {
@@ -96,7 +102,7 @@ type Rendered struct {
 	SidecarPath string `json:"sidecar,omitempty"`
 }
 
-// Render generates the image, checks it, regenerates at most twice on a
+// Render generates the image, checks it, regenerates at most once on a
 // failed identity check, and saves the accepted image with its sidecar. The
 // identity reference is attached to every image call: without one nothing is
 // generated (WR-017). An image that reads as minor-coded is discarded at
@@ -124,7 +130,7 @@ func Render(ctx context.Context, core *Core, gate Gater, req RenderRequest) (Ren
 			return out, failed
 		}
 		last := out.Attempts[len(out.Attempts)-1]
-		if !last.Verdict.IdentityMatch {
+		if !last.Verdict.Pass() {
 			continue
 		}
 		if best == nil || last.Verdict.Score > bestVerdict.Score {
@@ -186,7 +192,9 @@ func generate(ctx context.Context, core *Core, gate Gater, req RenderRequest, ur
 			res.RequestID, nanogpt.FormatUSD(res.CostUSD), FromError(err).Reason))
 	}
 	if verdict.MinorCoded {
-		return nil, refuse(CodeMinorCoded, "the picture was made and deleted unread: the check read it as minor-coded. "+sentence(verdict.Summary))
+		// one verdict ends the wish: no second image is spent on it
+		return nil, refuse(CodeMinorCoded, fmt.Sprintf("the picture was made and deleted unread: the check read it as minor-coded (%s, she looks about %d). %s",
+			sentence(verdict.MinorCue), verdict.ApparentAge, sentence(verdict.Summary)))
 	}
 	return res.Images[0], nil
 }
@@ -224,8 +232,12 @@ func refusedImage(err error) *Result {
 // mismatch names what differed in the last rejected image.
 func mismatch(attempts []Attempt) string {
 	last := attempts[len(attempts)-1]
+	differed := sentence(last.Verdict.Differences)
+	if !last.Verdict.HairMatch || !last.Verdict.EyesMatch {
+		differed = strings.TrimSpace(differed + " " + "the hair or the eye colour is not the reference's")
+	}
 	return fmt.Sprintf("%d images were made and none passed the identity check against the face reference; the last one differed: %s. Nothing was sent.",
-		len(attempts), sentence(last.Verdict.Differences))
+		len(attempts), differed)
 }
 
 func sentence(s string) string {

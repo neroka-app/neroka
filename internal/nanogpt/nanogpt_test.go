@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -255,6 +256,40 @@ func TestImageRequestIDFromHeader(t *testing.T) {
 	}
 	if res.RequestID != "hdr-image-1" || res.CostKnown {
 		t.Errorf("request %q cost known %v; want the header id and no cost", res.RequestID, res.CostKnown)
+	}
+}
+
+// The provider refuses a model by location now and then: one call is
+// refused, the next is served. Such a refusal is tried again.
+func TestImageRetriesARegionRefusal(t *testing.T) {
+	blocked := tooltest.ImageStep{Status: http.StatusForbidden,
+		Body: `{"error":{"code":"model_unavailable_in_country","type":"region_blocked","message":"This model isn't available in your location."}}`}
+	f := tooltest.New(t, nil, []tooltest.ImageStep{blocked, blocked, {Images: [][]byte{tooltest.JPEG(4, 4)}, RequestID: "img-9"}})
+	c := client(t, f)
+	c.SetBackoff(time.Millisecond)
+	c.SetRegionBackoff(time.Millisecond)
+	if _, err := c.Image(context.Background(), nanogpt.ImageRequest{Model: "m", Prompt: "p", N: 1}); err != nil || f.ImageCalls() != 3 {
+		t.Fatalf("err %v after %d calls; want the picture on the third try", err, f.ImageCalls())
+	}
+}
+
+// A region refusal that stays is a refusal with the provider's words and
+// the id of its last call; a content filter is never tried again.
+func TestImageRegionRefusalThatStaysIsARefusal(t *testing.T) {
+	region := tooltest.ImageStep{Status: http.StatusServiceUnavailable, Body: `{"error":{"message":"Service is not available in your region"}}`}
+	f := tooltest.New(t, nil, []tooltest.ImageStep{region, region, region})
+	c := client(t, f)
+	c.SetBackoff(time.Millisecond)
+	c.SetRegionBackoff(time.Millisecond)
+	_, err := c.Image(context.Background(), nanogpt.ImageRequest{Model: "m", Prompt: "p", N: 1})
+	failed, ok := errors.AsType[*nanogpt.Error](err)
+	if !ok || failed.Reason != nanogpt.ReasonRefused || !failed.Region || failed.Attempts != 3 || !strings.Contains(failed.Plain(), "not available in your region") || failed.RequestID == "" {
+		t.Fatalf("region refusal: %v", err)
+	}
+	filter := tooltest.ImageStep{Status: http.StatusBadRequest, Body: `{"error":{"code":"content_filter","message":"blocked by the content filter"}}`}
+	f = tooltest.New(t, nil, []tooltest.ImageStep{filter, filter, filter})
+	if _, err = client(t, f).Image(context.Background(), nanogpt.ImageRequest{Model: "m", Prompt: "p", N: 1}); f.ImageCalls() != 1 {
+		t.Fatalf("a content filter was tried again: %v, %d calls", err, f.ImageCalls())
 	}
 }
 

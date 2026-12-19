@@ -62,13 +62,25 @@ func conversation(t *testing.T, c *client, prefix string, restart func()) {
 	}
 }
 
-// (a) she knows the current conversation.
+// (a) small talk: no lookup. It runs first, in the empty channel of the
+// run: with nothing to look up, the model has no reason to read. The
+// per-turn log line says so when the service's log is available
+// (NEROKA_INTEGRATION_LOG_FILE).
+func TestContextSmallTalk(t *testing.T) {
+	requireEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	mark := "nrk-" + commitOrLocal() + "-small"
+	askAndCheckTool(ctx, t, contextClient(t), mark, "hey you, how's your night going", 0)
+}
+
+// (b) she knows the current conversation.
 func TestContextThreeTurnConversation(t *testing.T) {
 	requireEnv(t)
 	conversation(t, contextClient(t), "nrk-"+commitOrLocal()+"-ctx", nil)
 }
 
-// (b) she still knows it after a restart: the window is read from Discord.
+// (c) she still knows it after a restart: the window is read from Discord.
 func TestContextAfterRestart(t *testing.T) {
 	requireEnv(t)
 	restartCmd, health := os.Getenv("NEROKA_INTEGRATION_RESTART_CMD"), os.Getenv("NEROKA_INTEGRATION_HEALTH")
@@ -132,7 +144,7 @@ var smallTalk = []string{
 	"my plant is finally growing",
 }
 
-// (c) something further back than the window: the channel tool is used. The
+// (d) something further back than the window: the channel tool is used. The
 // code word sits a known distance beyond the window (one exchange per line,
 // each answered before the next is posted) and within one tool call's reach.
 func TestContextLookupBeyondTheWindow(t *testing.T) {
@@ -166,16 +178,6 @@ func TestContextLookupBeyondTheWindow(t *testing.T) {
 	if calls := toolCallsFor(t, probeID); calls < 1 {
 		t.Errorf("the channel tool was not used for a lookup beyond the window (tool_calls %d)", calls)
 	}
-}
-
-// (d) small talk: no lookup. The per-turn log line says so when the
-// service's log is available (NEROKA_INTEGRATION_LOG_FILE).
-func TestContextSmallTalk(t *testing.T) {
-	requireEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	mark := "nrk-" + commitOrLocal() + "-small"
-	askAndCheckTool(ctx, t, contextClient(t), mark, "hey you, how's your night going", 0)
 }
 
 // askAndCheckTool asks one message and asserts the number of tool calls of

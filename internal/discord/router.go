@@ -88,12 +88,27 @@ type Router struct {
 
 	// TurnTimeout bounds one turn; zero means config.TurnTimeout.
 	TurnTimeout time.Duration
+	// QueueWait is how long a message waits for the turn before it in its
+	// channel; zero means DefaultQueueWait. Past it she says she is still on
+	// the last one, and the message is not answered now.
+	QueueWait time.Duration
 
 	self         atomic.Uint64
 	mu           sync.Mutex
 	seen         map[snowflake.ID]time.Time
-	channelLocks map[snowflake.ID]*sync.Mutex
+	channelLocks map[snowflake.ID]chan struct{}
 }
+
+// DefaultQueueWait is how long a message waits for the turn before it in
+// its channel: longer than an ordinary turn, far shorter than a picture.
+const DefaultQueueWait = 45 * time.Second
+
+// Time of the two steps around a turn: fetching what he sent, and posting
+// one line.
+const (
+	receiveTimeout = 30 * time.Second
+	sendTimeout    = 15 * time.Second
+)
 
 // Accepts reports whether the router answers this message: from a human or a
 // webhook, in an allowed guild and channel, not from the bot itself or
@@ -119,20 +134,28 @@ func (r *Router) Accepts(msg *discord.Message) bool {
 	return !r.alreadySeen(msg.ID)
 }
 
-// lockChannel serialises the turns of a channel and returns the unlock.
-func (r *Router) lockChannel(channelID snowflake.ID) func() {
+// turnLock is the token a turn of a channel takes: one turn at a time, so
+// her answer to the previous message is part of the window of the next.
+func (r *Router) turnLock(channelID snowflake.ID) chan struct{} {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.channelLocks == nil {
-		r.channelLocks = make(map[snowflake.ID]*sync.Mutex)
+		r.channelLocks = make(map[snowflake.ID]chan struct{})
 	}
 	lock, ok := r.channelLocks[channelID]
 	if !ok {
-		lock = &sync.Mutex{}
+		lock = make(chan struct{}, 1)
 		r.channelLocks[channelID] = lock
 	}
-	r.mu.Unlock()
-	lock.Lock()
-	return lock.Unlock
+	return lock
+}
+
+// queueWait is how long a message waits for the turn before it.
+func (r *Router) queueWait() time.Duration {
+	if r.QueueWait != 0 {
+		return r.QueueWait
+	}
+	return DefaultQueueWait
 }
 
 func (r *Router) alreadySeen(id snowflake.ID) bool {
@@ -171,24 +194,42 @@ func (r *Router) OnMessageCreate(e *events.MessageCreate) {
 	if !r.Accepts(&e.Message) {
 		return
 	}
-	go func() {
-		ctx := newBudget(context.Background(), r.timeout())
-		defer ctx.Stop()
-		r.Handle(ctx, &e.Message)
-	}()
+	go r.Handle(context.Background(), &e.Message)
 }
 
 // Handle runs one turn synchronously for a message that Accepts approved.
 func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 	start := time.Now()
 	req := Request(msg)
-	r.receive(ctx, msg, &req)
+	fetch, cancelFetch := context.WithTimeout(ctx, receiveTimeout)
+	r.receive(fetch, msg, &req)
+	cancelFetch()
 	// one turn at a time per channel: her answer to the previous message
 	// is part of the window of the next, and bursts do not hit the provider
-	// in parallel
-	unlock := r.lockChannel(msg.ChannelID)
-	defer unlock()
-	stopTyping := r.keepTyping(ctx, msg.ChannelID)
+	// in parallel. A message that waits too long is told so now instead of
+	// running later on a deadline that passed while it waited.
+	lock := r.turnLock(msg.ChannelID)
+	select {
+	case lock <- struct{}{}:
+	case <-time.After(r.queueWait()):
+		const reason = "the turn before it in the channel was still running"
+		created, err := r.send(ctx, msg.ChannelID, agent.NoticeBusy)
+		if err != nil {
+			r.log(req, start, "send_failed", err.Error(), agent.Stats{})
+			return
+		}
+		r.log(req, start, agent.OutcomeBusy, reason, agent.Stats{}, slog.String("reply_message_id", created.ID.String()))
+		return
+	}
+	defer func() { <-lock }()
+	// the turn's time starts here, not while the message waited
+	r.answer(newBudget(ctx, r.timeout()), req, start, msg.ChannelID) //nolint:contextcheck // the budget derives from ctx, with a deadline that can move
+}
+
+// answer runs the model with the turn's time and sends what it answered.
+func (r *Router) answer(ctx *budget, req agent.Request, start time.Time, channelID snowflake.ID) {
+	defer ctx.Stop()
+	stopTyping := r.keepTyping(ctx, channelID)
 	var reply agent.Reply
 	if r.Responder != nil {
 		reply = r.Responder.Reply(ctx, req)
@@ -202,7 +243,7 @@ func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 		r.log(req, start, outcome, reply.Reason, reply.Stats)
 	}
 	for _, content := range reply.Messages {
-		created, err := r.send(ctx, msg.ChannelID, content)
+		created, err := r.send(ctx, channelID, content)
 		if err != nil {
 			outcome = "send_failed"
 			r.log(req, start, outcome, err.Error(), reply.Stats)
@@ -271,10 +312,14 @@ func (r *Router) send(ctx context.Context, channelID snowflake.ID, content strin
 	if err == nil || errors.Is(ctx.Err(), context.Canceled) {
 		return created, err
 	}
-	if sleepErr := sleep(ctx, time.Second); sleepErr != nil {
-		return nil, sleepErr
+	// once more, on the channel's time and not on the turn's: a turn whose
+	// time ran out still ends in its line
+	retry, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+	defer cancel()
+	if sleep(retry, time.Second) != nil {
+		return nil, err
 	}
-	return r.Sender.CreateMessage(ctx, channelID, build)
+	return r.Sender.CreateMessage(retry, channelID, build)
 }
 
 // keepTyping triggers the typing indicator before the model call and

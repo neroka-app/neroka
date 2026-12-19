@@ -103,9 +103,14 @@ func (g *FantasyGenerator) once(ctx context.Context, c Completion) (Outcome, err
 			text.WriteString(tc.Text)
 		}
 	}
+	// every call the model made counts, also the one that ended the turn
+	calls := 0
+	for _, step := range result.Steps {
+		calls += len(step.Content.ToolCalls())
+	}
 	return Outcome{
 		Text:         text.String(),
-		ToolCalls:    max(len(result.Steps)-1, 0),
+		ToolCalls:    calls,
 		CachedTokens: int(result.TotalUsage.CacheReadTokens),
 	}, nil
 }

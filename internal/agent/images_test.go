@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -212,6 +213,25 @@ func TestStructuredPictureCallRunsTheTool(t *testing.T) {
 	}
 	if reply.Outcome != agent.OutcomeTool || len(reply.Messages) != 0 || fake.count() != 2 {
 		t.Errorf("reply %+v after %d provider calls", reply, fake.count())
+	}
+	// the log of the turn says that a tool was used
+	if reply.Stats.ToolCalls != 1 {
+		t.Errorf("tool calls counted: %d", reply.Stats.ToolCalls)
+	}
+}
+
+// A window read that fails costs the window, never the tools: the image
+// tools stay offered, and a wish is answered all the same.
+func TestALostWindowKeepsTheImageTools(t *testing.T) {
+	gen := &listGenerator{}
+	engine := &agent.Engine{System: "seed", Generator: gen, Toolkit: &pictureKit{post: true}, Log: slog.New(slog.DiscardHandler),
+		Store: &fakeChannel{err: errors.New("read channel: context deadline exceeded")}, Builder: agent.NewWindowBuilder(window.Config{Messages: 3})}
+	reply := engine.Reply(context.Background(), agent.Request{Text: "take a picture of yourself on a rooftop", Author: "ann", ChannelID: 1, MessageID: 2})
+	if !slices.Equal(gen.names, []string{"take_a_picture"}) {
+		t.Errorf("tools offered without the window: %v", gen.names)
+	}
+	if reply.Outcome != agent.OutcomeTool || len(reply.Messages) != 0 {
+		t.Errorf("the wish was not answered: %+v", reply)
 	}
 }
 

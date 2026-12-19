@@ -225,13 +225,29 @@ Flow:
    default face reference, the requested ids and the planned ids; the
    source is not among them.
 
+## Experiment switches of the developer command
+
+Two switches of `nerokatools photobooth` exist for the identity experiment:
+the provider's pictures came back with another woman's hair colour, and the
+owner wants to know what holds. The service does not use them; its defaults
+are unchanged.
+
+| Switch | What it does |
+| ------ | ------------ |
+| `--extra-refs <ids>` (`--refs` is the same switch) | attaches these reference files beside the face reference, in the order given, for example `clean_v1,body_front` |
+| `--state-identity` | asks the plan model to state her hair and eye colour in the prompt, and appends one sentence to the prompt when the plan leaves them out |
+
+A variant runs ten times: once with `--dry-run` to see the prompt, then for
+real. The sidecar of every picture holds the prompt, the references and the
+gate's verdict, with `hair_match` and `eyes_match`.
+
 ## Rules from the owner's logs, and where the code holds them
 
 | Rule | Where |
 | ---- | ----- |
 | Every image of her carries the identity reference; a refusal with it is reported, never generated without it (WR-017) | `tools.SelectRefs` puts the defaults first; `tools.Render` refuses with `no_reference` when none is selected; a provider refusal is returned as is, with the note that nothing was generated without the reference |
 | The result is checked before it is sent: identity against the face reference, on by default (WR-028, ML-107) | the gate runs on every generated picture; one that cannot be checked is not kept (`gate_failed`) |
-| The scored review doubles cost and time: only on request (RE-041) | `review` asks the check for a score; under 80 the picture is regenerated, at most twice |
+| The scored review doubles cost and time: only on request (RE-041) | `review` asks the check for a score; under 80 the picture is regenerated, at most once |
 | Model ids and base URLs are configuration (RE-039) | `tools.FromEnv`; the image request takes the shape the model's metadata lists |
 | Version references and record which one was active (PE-021) | the lock, and reference id, file and SHA-256 in every sidecar |
 | The one hard content rule: no intimate content involving minors or minor-coded framing, including school settings (Q-03) | `tools.Rule`, run by `tools/policy` on the wish, the note and the written prompt; the plan model's refusal object; and the gate's `minor_coded` verdict, which deletes the picture |
@@ -249,11 +265,20 @@ Flow:
      the run ends with `minor_coded`.
    - the check itself failed: the picture is not kept; `gate_failed` names
      what went wrong and what the picture cost.
-   - no identity match: a new image is ordered, at most twice (three
-     pictures in a run).
+   - no identity match on the face, the hair or the eyes: a new image is
+     ordered, once (two pictures in a run at most). A wish that fails costs
+     one image, not three.
    - a match: kept. With a review, a score under 80 keeps the picture as a
      candidate and orders another; the best candidate is saved.
 4. No candidate with a match: `identity_mismatch`, nothing is stored.
+
+The verdict carries `hair_match` and `eyes_match` beside `identity_match`:
+the describer may call the face hers and still see another hair colour, and
+such a picture is a mismatch. `minor_coded` comes with `minor_cue` and
+`apparent_age`; it is true only on a named cue (childlike proportions or
+features, a school uniform or a child-coded setting or prop, an apparent
+age under 18), and a verdict without a cue is no verdict. A weak cue passes
+and is noted in `minor_note`.
 
 A picture is written only after it passed: nothing rejected touches the
 disk. The cost of every picture of the run, accepted or not, is in the
@@ -370,6 +395,18 @@ was retried by the client.
 The default image model was not verified live: it is region-blocked from
 this machine. What was verified with it: the request shape and the
 refusal path.
+
+In the pipeline, from a US runner, through the service on real Discord:
+
+| Time (UTC) | Result |
+| --- | --- |
+| 16:13 | the rooftop wish: acknowledgement in 3.8 s, the picture accepted after 2 min 3 s; one image, $0.0855, `media-image:e95e1a31-…:1797696837740:tk9av9` |
+| 16:27, 16:48, 17:18 | the same wish: three images, none passed the check against her face (another hair colour); `identity_mismatch` after 4 to 13 minutes, about $0.26 each |
+
+From a machine in Germany every request with her references is refused by
+location, with or without `show_explicit_content`; a request without
+references is served. Ten wishes there got her own acknowledgement in 16 to
+22 s each, then the refusal; nothing was charged.
 
 ## In the model's tool loop (phase B)
 

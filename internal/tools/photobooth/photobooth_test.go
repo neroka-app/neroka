@@ -24,8 +24,8 @@ const (
 	goodPlan  = `{"prompt": "The woman from the reference image stands on a rooftop at golden hour. ` + story + `", "aspect_ratio": "3:4", "expression": "soft smile"}`
 	badPlan   = `{"prompt": "His hands on her hips on a rooftop. ` + story + `"}`
 	classPlan = `{"prompt": "The woman from the reference image waits in a classroom after dark. ` + story + `"}`
-	passGate  = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop at dusk."}`
-	failGate  = `{"identity_match": false, "differences": "dark bob and brown eyes", "defects": [], "minor_coded": false, "summary": "A stranger on a rooftop."}`
+	passGate  = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop at dusk."}`
+	failGate  = `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "dark bob and brown eyes", "defects": [], "minor_coded": false, "summary": "A stranger on a rooftop."}`
 )
 
 const wish = "me on a rooftop at golden hour"
@@ -251,28 +251,28 @@ func TestPhotoboothRefusalKeepsTheReference(t *testing.T) {
 	}
 }
 
+// A failed identity check is answered with one new image: two at most.
 func TestPhotoboothRegeneratesOnIdentityMismatch(t *testing.T) {
-	one, two, three := tooltest.JPEG(8, 8), tooltest.JPEG(9, 9), tooltest.JPEG(10, 10)
+	one, two := tooltest.JPEG(8, 8), tooltest.JPEG(9, 9)
 	r := booth(t,
-		[]tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: failGate}, {Content: passGate}},
+		[]tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: passGate}},
 		[]tooltest.ImageStep{
 			{Images: [][]byte{one}, Cost: "0.09", RequestID: "img-1"},
 			{Images: [][]byte{two}, Cost: "0.09", RequestID: "img-2"},
-			{Images: [][]byte{three}, Cost: "0.09", RequestID: "img-3"},
 		}, tooltest.Rule{})
 	pb, f, _, data := r.pb, r.f, r.data, r.data
 	res := pb.Run(context.Background(), photobooth.Input{Wish: wish, Modifiers: new(false)})
 	if !res.OK || f.ImageCalls() != tools.MaxRegenerations+1 || f.Chats() != tools.MaxRegenerations+2 {
 		t.Fatalf("run %+v, %d images %d chats", res, f.ImageCalls(), f.Chats())
 	}
-	if len(res.Images) != 3 || !res.Images[2].Accepted || res.Images[0].Accepted || res.Images[1].Accepted {
+	if len(res.Images) != 2 || !res.Images[1].Accepted || res.Images[0].Accepted {
 		t.Errorf("attempts %+v", res.Images)
 	}
 	saved, err := os.ReadFile(res.Path)
-	if err != nil || string(saved) != string(three) {
+	if err != nil || string(saved) != string(two) {
 		t.Errorf("the saved picture is not the one that passed: %v", err)
 	}
-	if res.CostUSD != 0.27 || len(stored(t, data)) != 2 {
+	if res.CostUSD != 0.18 || len(stored(t, data)) != 2 {
 		t.Errorf("cost %v, stored %v", res.CostUSD, stored(t, data))
 	}
 	if res.Verdict == nil || !res.Verdict.IdentityMatch {
@@ -280,22 +280,65 @@ func TestPhotoboothRegeneratesOnIdentityMismatch(t *testing.T) {
 	}
 }
 
+// A wish that fails the identity check costs two images and ends in the
+// reason: never three, never silence.
 func TestPhotoboothIdentityMismatchIsNotSent(t *testing.T) {
 	r := booth(t,
-		[]tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: failGate}, {Content: failGate}},
+		[]tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: failGate}, {Content: passGate}},
 		[]tooltest.ImageStep{picture(), picture(), picture()}, tooltest.Rule{})
 	pb, f, _, data := r.pb, r.f, r.data, r.data
 	res := pb.Run(context.Background(), photobooth.Input{Wish: wish, Modifiers: new(false)})
-	if res.OK || res.ReasonCode != tools.CodeIdentityMismatch || f.ImageCalls() != tools.MaxRegenerations+1 {
-		t.Fatalf("run %+v, %d images", res, f.ImageCalls())
+	if res.OK || res.ReasonCode != tools.CodeIdentityMismatch || f.ImageCalls() != 2 || f.Chats() != 3 {
+		t.Fatalf("run %+v, %d images %d chats", res, f.ImageCalls(), f.Chats())
 	}
-	if !strings.Contains(res.Reason, "dark bob") || len(stored(t, data)) != 0 || len(res.Images) != 3 {
+	if !strings.Contains(res.Reason, "dark bob") || !strings.Contains(res.Reason, "2 images") || len(stored(t, data)) != 0 || len(res.Images) != 2 {
 		t.Errorf("reason %q, stored %v, attempts %+v", res.Reason, stored(t, data), res.Images)
 	}
 }
 
+// statesHairAndEyes reports whether a prompt names her hair and her eyes.
+func statesHairAndEyes(prompt string) bool {
+	prompt = strings.ToLower(prompt)
+	return strings.Contains(prompt, "copper") && strings.Contains(prompt, "blue")
+}
+
+// The experiment switch StateIdentity: the plan request names her hair and
+// eyes, and the prompt carries them when the plan leaves them out. Off, the
+// prompt is the plan's.
+func TestPhotoboothStateIdentity(t *testing.T) {
+	steps := []tooltest.ChatStep{{Content: goodPlan}, {Content: passGate}}
+	on := booth(t, steps, []tooltest.ImageStep{picture()}, tooltest.Rule{})
+	res := on.pb.Run(context.Background(), photobooth.Input{Wish: wish, Modifiers: new(false), StateIdentity: true})
+	if !res.OK || !statesHairAndEyes(res.Prompt) {
+		t.Fatalf("prompt %q, result %+v", res.Prompt, res.Result)
+	}
+	if asked := on.f.ChatRequests()[0].Messages[1].Text(); !strings.Contains(asked, "copper red") || !strings.Contains(asked, "blue") {
+		t.Errorf("the plan request does not name her hair and eyes: %q", asked)
+	}
+	if sent := on.f.ImageRequests()[0].Prompt; sent != res.Prompt {
+		t.Errorf("the image model got %q, not the prompt %q", sent, res.Prompt)
+	}
+	off := booth(t, steps, []tooltest.ImageStep{picture()}, tooltest.Rule{})
+	res = off.pb.Run(context.Background(), photobooth.Input{Wish: wish, Modifiers: new(false)})
+	if !res.OK || statesHairAndEyes(res.Prompt) || strings.Contains(off.f.ChatRequests()[0].Messages[1].Text(), "copper") {
+		t.Errorf("without the switch the identity was stated anyway: prompt %q", res.Prompt)
+	}
+}
+
+// Extra references are attached beside the face reference, the face first.
+func TestPhotoboothExtraReferences(t *testing.T) {
+	r := booth(t, []tooltest.ChatStep{{Content: goodPlan}, {Content: passGate}}, []tooltest.ImageStep{picture()}, tooltest.Rule{})
+	res := r.pb.Run(context.Background(), photobooth.Input{Wish: wish, Modifiers: new(false), Refs: []string{"body"}})
+	if !res.OK || len(res.Refs) != 2 || res.Refs[0] != "face" || res.Refs[1] != "body" {
+		t.Fatalf("refs %v, result %+v", res.Refs, res.Result)
+	}
+	if req := r.f.ImageRequests()[0]; len(req.References) != 2 {
+		t.Errorf("the image model got %d references", len(req.References))
+	}
+}
+
 func TestPhotoboothDeletesAMinorCodedImage(t *testing.T) {
-	minor := `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": true, "summary": "A person in a school uniform in a classroom."}`
+	minor := `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": true, "minor_cue": "a school uniform", "apparent_age": 14, "summary": "A person in a school uniform in a classroom."}`
 	r := booth(t, []tooltest.ChatStep{{Content: goodPlan}, {Content: minor}},
 		[]tooltest.ImageStep{{Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}}, tooltest.Rule{})
 	pb, f, _, data := r.pb, r.f, r.data, r.data
@@ -433,7 +476,7 @@ func TestPhotoboothDryRun(t *testing.T) {
 }
 
 func TestPhotoboothTextStaysShort(t *testing.T) {
-	longGate := `{"identity_match": false, "differences": "` + strings.Repeat("detail ", 200) + `", "minor_coded": false}`
+	longGate := `{"identity_match": false, "hair_match": false, "eyes_match": false, "differences": "` + strings.Repeat("detail ", 200) + `", "minor_coded": false}`
 	r := booth(t,
 		[]tooltest.ChatStep{{Content: goodPlan}, {Content: longGate}, {Content: longGate}, {Content: longGate}},
 		[]tooltest.ImageStep{picture(), picture(), picture()}, tooltest.Rule{})
