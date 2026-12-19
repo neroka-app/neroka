@@ -69,7 +69,10 @@ type Error struct {
 	Message   string // the provider's message, or what went wrong
 	Attempts  int    // attempts made
 	RequestID string // X-Request-ID of the last attempt, when there was one
-	Err       error
+	// Region says the provider does not serve the model from where we ask.
+	// It comes and goes: one call is refused, the next is served.
+	Region bool
+	Err    error
 }
 
 // SetTransport replaces the HTTP transport, for tests and for a trace.
@@ -95,19 +98,24 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Client calls NanoGPT. The zero value is not usable.
 type Client struct {
-	base    string
-	key     string
-	http    *http.Client
-	backoff time.Duration
+	base          string
+	key           string
+	http          *http.Client
+	backoff       time.Duration
+	regionBackoff time.Duration
 }
 
 // New builds a client for the base URL and the API key.
 func New(baseURL, apiKey string) *Client {
-	return &Client{base: strings.TrimRight(baseURL, "/"), key: apiKey, http: &http.Client{}, backoff: time.Second}
+	return &Client{base: strings.TrimRight(baseURL, "/"), key: apiKey, http: &http.Client{}, backoff: time.Second, regionBackoff: RegionBackoff}
 }
 
 // SetBackoff changes the delay before a retry. It is for tests.
 func (c *Client) SetBackoff(d time.Duration) { c.backoff = d }
+
+// SetRegionBackoff changes the delay before a retry after a region refusal.
+// It is for tests.
+func (c *Client) SetRegionBackoff(d time.Duration) { c.regionBackoff = d }
 
 // ImageURL is an inline image: an HTTPS URL or a base64 data URL.
 type ImageURL struct {
@@ -465,8 +473,15 @@ func (c *Client) post(ctx context.Context, path string, payload, out any, timeou
 	}
 	var last *Error
 	for attempt := 1; attempt <= Attempts; attempt++ {
-		if attempt > 1 && sleep(ctx, c.backoff<<(attempt-2)) != nil {
-			break
+		if attempt > 1 {
+			// a region refusal clears on its own time: a minute, not a moment
+			delay := c.backoff << (attempt - 2)
+			if last.Region {
+				delay = c.regionBackoff
+			}
+			if sleep(ctx, delay) != nil {
+				break
+			}
 		}
 		m, raw, err := c.once(ctx, path, body, timeout)
 		if err == nil {
@@ -496,7 +511,9 @@ func (e *Error) retryable() bool {
 		return true
 	case ReasonHTTPStatus:
 		return e.Status >= 500
-	case ReasonRefused, ReasonTimeout, ReasonInvalidResponse, ReasonCanceled:
+	case ReasonRefused:
+		return e.Region
+	case ReasonTimeout, ReasonInvalidResponse, ReasonCanceled:
 		return false
 	}
 	return false
@@ -560,12 +577,14 @@ func statusError(status int, raw []byte) *Error {
 		fill(e, raw, obj["error"])
 	}
 	switch {
+	case regionLike(e.Code, e.Type, e.Message):
+		e.Reason, e.Region = ReasonRefused, true
 	case status == http.StatusTooManyRequests:
 		e.Reason = ReasonRateLimited
-	case status >= 500:
-		e.Reason = ReasonHTTPStatus
 	case refusalLike(e.Code, e.Type, e.Message):
 		e.Reason = ReasonRefused
+	case status >= 500:
+		e.Reason = ReasonHTTPStatus
 	default:
 		e.Reason = ReasonHTTPStatus // a 4xx that is no filter
 	}
@@ -594,8 +613,12 @@ func embeddedError(raw []byte) *Error {
 	}
 	e := &Error{Reason: ReasonInvalidResponse}
 	fill(e, raw, field)
-	if refusalLike(e.Code, e.Type, e.Message) {
+	switch {
+	case regionLike(e.Code, e.Type, e.Message):
+		e.Reason, e.Region = ReasonRefused, true
+	case refusalLike(e.Code, e.Type, e.Message):
 		e.Reason = ReasonRefused
+	default:
 	}
 	return e
 }
@@ -635,6 +658,31 @@ func fieldText(raw json.RawMessage) string {
 var refusalWords = []string{
 	"content_filter", "content filter", "content_policy", "content policy", "safety", "moderation",
 	"explicit", "nsfw", "sensitive", "blocked", "unsafe", "inappropriate", "violat",
+}
+
+// RegionBackoff is how long a call waits before it tries again after the
+// provider said the model is not served from here.
+const RegionBackoff = time.Minute
+
+// regionWords are the codes and phrases for a model the provider does not
+// serve from where we ask.
+var regionWords = []string{
+	"unavailable_in_country", "region_blocked", "not available in your region", "not available in your location",
+	"isn't available in your location", "not available in your country", "unavailable in your region",
+}
+
+// regionLike reports whether an error says the model is not served from
+// where we ask. It is a refusal that is tried again.
+func regionLike(fields ...string) bool {
+	for _, field := range fields {
+		field = strings.ToLower(field)
+		for _, word := range regionWords {
+			if strings.Contains(field, word) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // refusalLike reports whether an error looks like a content filter.
