@@ -19,6 +19,11 @@ on:
         type: string
         description: The image to test, neroka/neroka@sha256:...
         required: true
+      picture:
+        type: string
+        description: true orders one real picture (pushes to main); false runs the dry path at a zero cap
+        required: false
+        default: "false"
     secrets:
       DISCORD_BOT_TOKEN:
         required: true
