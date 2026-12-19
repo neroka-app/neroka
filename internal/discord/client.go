@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -41,10 +42,38 @@ func (s *RESTSender) CreateMessage(ctx context.Context, channelID snowflake.ID, 
 	return s.Rest.CreateMessage(channelID, message, rest.WithCtx(ctx))
 }
 
+// SendFile implements Sender: one file as multipart, with its caption.
+func (s *RESTSender) SendFile(ctx context.Context, channelID snowflake.ID, name string, data []byte, caption string) (*discord.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	message := discord.MessageCreate{
+		Content:         caption,
+		AllowedMentions: &noMentions,
+		Files:           []*discord.File{discord.NewFile(name, "", bytes.NewReader(data))},
+	}
+	return s.Rest.CreateMessage(channelID, message, rest.WithCtx(ctx))
+}
+
+// Say posts one plain line: no mentions.
+func (s *RESTSender) Say(ctx context.Context, channelID snowflake.ID, text string) error {
+	_, err := s.CreateMessage(ctx, channelID, discord.MessageCreate{Content: text, AllowedMentions: &noMentions})
+	return err
+}
+
+// File posts one picture with its caption.
+func (s *RESTSender) File(ctx context.Context, channelID snowflake.ID, name string, data []byte, caption string) error {
+	_, err := s.SendFile(ctx, channelID, name, data, caption)
+	return err
+}
+
+// Poster exposes the REST sender as what the image tools post with.
+func (c *Client) Poster() Poster { return c.poster }
+
 // Client is the running Discord connection.
 type Client struct {
 	bot    *bot.Client
 	router *Router
+	poster *RESTSender
 	log    *slog.Logger
 	notice *StartupNotice
 }
@@ -86,7 +115,7 @@ func New(ctx context.Context, cfg config.Config, responder Responder, log *slog.
 		return nil, errors.New("could not determine the bot's own user id (GET /applications/@me); the Discord token may be invalid")
 	}
 	router.Sender = sender
-	return &Client{bot: client, router: router, log: log, notice: &StartupNotice{
+	return &Client{bot: client, router: router, poster: sender, log: log, notice: &StartupNotice{
 		Sender:        sender,
 		Channels:      cfg.Channels,
 		OpsChannel:    cfg.OpsChannel,
@@ -140,7 +169,15 @@ func (s *channelStore) read(ctx context.Context, channelID, beforeID snowflake.I
 			OtherBot: window.IsOtherBot(m.Author.ID == s.router.SelfID(), m.Author.Bot, m.WebhookID != nil),
 		}
 		for _, a := range m.Attachments {
-			wm.Attachments = append(wm.Attachments, "[attachment: "+a.Filename+"]")
+			switch {
+			case wm.Self:
+				// a picture she sent: the same one must not be sent twice
+				wm.Attachments = append(wm.Attachments, "[picture]")
+			case imageAttachment(a):
+				wm.Attachments = append(wm.Attachments, "[image: "+a.ID.String()+"]")
+			default:
+				wm.Attachments = append(wm.Attachments, "[attachment: "+a.Filename+"]")
+			}
 		}
 		out = append(out, wm)
 	}

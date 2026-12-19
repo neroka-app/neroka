@@ -23,11 +23,16 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/neroka-app/neroka/internal/agent"
+	"github.com/neroka-app/neroka/internal/assets"
 	"github.com/neroka-app/neroka/internal/config"
 	"github.com/neroka-app/neroka/internal/discord"
 	"github.com/neroka-app/neroka/internal/health"
+	"github.com/neroka-app/neroka/internal/images"
 	"github.com/neroka-app/neroka/internal/persona"
 	"github.com/neroka-app/neroka/internal/policy"
+	"github.com/neroka-app/neroka/internal/tools"
+	"github.com/neroka-app/neroka/internal/tools/loupe"
+	toolspolicy "github.com/neroka-app/neroka/internal/tools/policy"
 )
 
 // Build information, set with -ldflags
@@ -130,6 +135,28 @@ func buildService(ctx context.Context, cfg config.Config, log *slog.Logger) (*se
 		Store:   discord.NewChannelStore(client),
 		Builder: agent.NewWindowBuilder(cfg.Context),
 	}
+	// The image tools exist only with a NanoGPT key; without one a request
+	// for a picture gets one line, and the service starts all the same.
+	if tcfg := tools.FromEnv(); tcfg.APIKey != "" && tcfg.Problem == "" {
+		core := tools.NewCore(tcfg, toolspolicy.New(policy.NewLists()))
+		tree, loadErr := assets.Load(tcfg.AssetsDir)
+		if loadErr != nil {
+			// an empty tree keeps every builder safe to call; the core refuses
+			code := tools.CodeAssetsInvalid
+			if broken, ok := errors.AsType[*assets.Error](loadErr); ok {
+				code = broken.Code
+			}
+			core = core.WithProblem(code, loadErr.Error())
+			tree = &assets.Tree{Dir: tcfg.AssetsDir}
+		}
+		gate := loupe.New(core, tree.Loupe)
+		engine.Toolkit = images.New(core, gate, tree, client.Poster(), log)
+		client.Router().Inbox = core.Store
+		log.Info("image tools", "enabled", true, "assets", tcfg.AssetsDir, "image_model", tcfg.ImageModel)
+	} else {
+		log.Info("image tools", "enabled", false)
+	}
+
 	client.SetResponder(engine)
 
 	healthSrv := health.New(cfg.ListenAddr, health.Build{Version: version, Commit: commit, Date: date}, client.GatewayState, log)

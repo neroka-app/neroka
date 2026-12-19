@@ -48,6 +48,13 @@ type fakeSender struct {
 	failErr error
 }
 
+func (f *fakeSender) SendFile(_ context.Context, channelID snowflake.ID, name string, _ []byte, caption string) (*dc.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentMessage{Channel: channelID, Content: "[file " + name + "] " + caption})
+	return &dc.Message{ID: snowflake.ID(len(f.sent))}, nil
+}
+
 func (f *fakeSender) TriggerTyping(_ context.Context, channelID snowflake.ID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

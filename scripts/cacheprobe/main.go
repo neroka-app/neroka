@@ -65,7 +65,7 @@ func main() {
 	base := agent.Completion{
 		System:   systemPrompt() + "\n\n" + agent.ToolNote(w.Oldest),
 		Messages: append(w.Prompt(), fantasy.NewUserMessage("ann wrote:\ngood morning oppa")),
-		Tool:     window.NewTool(store, 1, &window.ToolState{}, slog.New(slog.DiscardHandler)),
+		Tools:    []fantasy.AgentTool{window.NewTool(store, 1, &window.ToolState{}, slog.New(slog.DiscardHandler))},
 	}
 	prefixChars := len(base.System)
 	for _, m := range base.Messages {

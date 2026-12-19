@@ -5,7 +5,12 @@ package discord
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +35,37 @@ const typingRefresh = 8 * time.Second
 type Sender interface {
 	TriggerTyping(ctx context.Context, channelID snowflake.ID) error
 	CreateMessage(ctx context.Context, channelID snowflake.ID, message discord.MessageCreate) (*discord.Message, error)
+	// SendFile posts one file with an optional one-line caption.
+	SendFile(ctx context.Context, channelID snowflake.ID, name string, data []byte, caption string) (*discord.Message, error)
+}
+
+// Poster posts one line, or one picture with a caption: what the image
+// tools use to put their results in the channel.
+type Poster interface {
+	Say(ctx context.Context, channelID snowflake.ID, text string) error
+	File(ctx context.Context, channelID snowflake.ID, name string, data []byte, caption string) error
+}
+
+// Receiver keeps a picture she was sent, by attachment id. The image tools
+// look them up by that id.
+type Receiver interface {
+	KeepInbound(id, filename string, data []byte) error
+}
+
+// maxInboundBytes is the largest attachment that is kept.
+const maxInboundBytes = 10 << 20
+
+// imageAttachment reports whether an attachment is a picture the describer
+// can read.
+func imageAttachment(a discord.Attachment) bool {
+	if a.ContentType != nil && strings.HasPrefix(*a.ContentType, "image/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(a.Filename)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+		return true
+	}
+	return false
 }
 
 // Responder runs a turn for an inbound message.
@@ -45,6 +81,10 @@ type Router struct {
 	Sender    Sender
 	Responder Responder
 	Log       *slog.Logger
+	// Inbox keeps the pictures she is sent; nil leaves them unread.
+	Inbox Receiver
+	// Fetch downloads attachments; nil uses the default client.
+	Fetch *http.Client
 
 	// TurnTimeout bounds one turn; zero means config.TurnTimeout.
 	TurnTimeout time.Duration
@@ -132,8 +172,8 @@ func (r *Router) OnMessageCreate(e *events.MessageCreate) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), r.timeout())
-		defer cancel()
+		ctx := newBudget(context.Background(), r.timeout())
+		defer ctx.Stop()
 		r.Handle(ctx, &e.Message)
 	}()
 }
@@ -142,6 +182,7 @@ func (r *Router) OnMessageCreate(e *events.MessageCreate) {
 func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 	start := time.Now()
 	req := Request(msg)
+	r.receive(ctx, msg, &req)
 	// one turn at a time per channel: her answer to the previous message
 	// is part of the window of the next, and bursts do not hit the provider
 	// in parallel
@@ -156,6 +197,10 @@ func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 	}
 	stopTyping()
 	outcome := reply.Outcome
+	if len(reply.Messages) == 0 {
+		// a tool's result was posted by the harness; the turn is complete
+		r.log(req, start, outcome, reply.Reason, reply.Stats)
+	}
 	for _, content := range reply.Messages {
 		created, err := r.send(ctx, msg.ChannelID, content)
 		if err != nil {
@@ -165,6 +210,57 @@ func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 		}
 		r.log(req, start, outcome, reply.Reason, reply.Stats, slog.String("reply_message_id", created.ID.String()))
 	}
+}
+
+// receive downloads the pictures of a message into the inbox, so the model
+// refers to them by id and never by a URL. A picture that cannot be kept
+// stays an attachment the model cannot see.
+func (r *Router) receive(ctx context.Context, msg *discord.Message, req *agent.Request) {
+	if r.Inbox == nil {
+		return
+	}
+	client := r.Fetch
+	if client == nil {
+		client = http.DefaultClient
+	}
+	for i, a := range msg.Attachments {
+		if !imageAttachment(a) {
+			continue
+		}
+		data, err := download(ctx, client, a.URL)
+		if err == nil {
+			err = r.Inbox.KeepInbound(a.ID.String(), a.Filename, data)
+		}
+		if err != nil {
+			r.Log.Warn("inbound picture not kept", "channel_id", msg.ChannelID.String(), "message_id", msg.ID.String(), "err", err.Error())
+			continue
+		}
+		req.Attachments[i] = "[image: " + a.ID.String() + "]"
+	}
+}
+
+// download reads an attachment of at most maxInboundBytes.
+func download(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %s", res.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxInboundBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxInboundBytes {
+		return nil, errors.New("larger than 10 MB")
+	}
+	return data, nil
 }
 
 // send delivers one plain message: no thread, no formal reply, no mentions.
@@ -232,6 +328,19 @@ func (r *Router) timeout() time.Duration {
 		return r.TurnTimeout
 	}
 	return config.TurnTimeout
+}
+
+// SendFile posts a picture with an optional caption: no mentions. One retry
+// covers a dropped connection.
+func (r *Router) SendFile(ctx context.Context, channelID snowflake.ID, name string, data []byte, caption string) (*discord.Message, error) {
+	created, err := r.Sender.SendFile(ctx, channelID, name, data, caption)
+	if err == nil || errors.Is(ctx.Err(), context.Canceled) {
+		return created, err
+	}
+	if sleepErr := sleep(ctx, time.Second); sleepErr != nil {
+		return nil, sleepErr
+	}
+	return r.Sender.SendFile(ctx, channelID, name, data, caption)
 }
 
 // Request converts a Discord message into the agent's request.

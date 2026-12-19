@@ -84,8 +84,8 @@ func (g *FantasyGenerator) Complete(ctx context.Context, c Completion) (Outcome,
 
 func (g *FantasyGenerator) once(ctx context.Context, c Completion) (Outcome, error) {
 	opts := []fantasy.AgentOption{fantasy.WithMaxRetries(0)}
-	if c.Tool != nil {
-		opts = append(opts, fantasy.WithTools(c.Tool))
+	if len(c.Tools) > 0 {
+		opts = append(opts, fantasy.WithTools(c.Tools...))
 	}
 	// the system prompt is the first message of every call, so the cached
 	// prefix starts with it

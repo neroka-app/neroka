@@ -412,7 +412,7 @@ func TestEngineWindowPrompt(t *testing.T) {
 	if first.Text != "ann wrote:\nearlier" || last.Text != msg("the trigger").Input() {
 		t.Errorf("window %q, trigger %q", first.Text, last.Text)
 	}
-	if c.Tool == nil {
+	if len(c.Tools) == 0 {
 		t.Error("the channel tool is missing")
 	}
 	if reply.Stats.WindowMessages != 1 || reply.Stats.CachedTokens != 120 {
@@ -433,7 +433,7 @@ func TestEngineWithoutWindow(t *testing.T) {
 	e.Store = &fakeChannel{msgs: []window.Message{{ID: 1, AuthorID: 9, Author: "ann", Content: "earlier"}}}
 	e.Builder = agent.NewWindowBuilder(window.Config{MaxChars: 6000})
 	e.Reply(context.Background(), msg("hi"))
-	if len(gen.completions[0].Messages) != 1 || gen.completions[0].Tool != nil {
+	if len(gen.completions[0].Messages) != 1 || len(gen.completions[0].Tools) != 0 {
 		t.Errorf("window off: %d messages", len(gen.completions[0].Messages))
 	}
 }
@@ -633,7 +633,7 @@ func TestEveryRequestStartsWithTheSystemPrompt(t *testing.T) {
 	t.Run("with a tool-call loop", func(t *testing.T) {
 		fake := newFakeChat(t, script{body: toolCallCompletion("echo", `{"text":"hi"}`)}, script{body: chatCompletion("hey you")})
 		out, err := mustGenerator(t, fake.URL).Complete(context.Background(), agent.Completion{
-			System: system, Messages: []fantasy.Message{fantasy.NewUserMessage("friend wrote:\nhey")}, Tool: echoTool(),
+			System: system, Messages: []fantasy.Message{fantasy.NewUserMessage("friend wrote:\nhey")}, Tools: []fantasy.AgentTool{echoTool()},
 		})
 		if err != nil || out.Text != "hey you" || fake.count() != 2 {
 			t.Fatalf("text %q err %v requests %d", out.Text, err, fake.count())

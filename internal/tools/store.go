@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,6 +72,41 @@ func (s *Store) Save(tool, slug string, image []byte, sidecar any) (Saved, error
 		return Saved{Image: created, Sidecar: written}, writeErr
 	}
 	return Saved{}, fmt.Errorf("image dir %s: no free file name for %s", dir, base)
+}
+
+// InboundDir holds the pictures she was sent, by attachment id.
+const InboundDir = "inbox"
+
+// KeepInbound stores a picture she was sent under its id, where the tools
+// find it again by that id. The id is a Discord attachment id: digits only.
+func (s *Store) KeepInbound(id, filename string, data []byte) error {
+	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+		return fmt.Errorf("not an attachment id: %q", id)
+	}
+	dir := filepath.Join(s.dir, InboundDir)
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+	default:
+		ext = Extension(data)
+	}
+	_, err := create(filepath.Join(dir, id+ext), data)
+	return err
+}
+
+// Inbound returns the path of a kept picture, or an error naming the id.
+func (s *Store) Inbound(id string) (string, error) {
+	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+		return "", fmt.Errorf("not an attachment id: %q", id)
+	}
+	matches, err := filepath.Glob(filepath.Join(s.dir, InboundDir, id+".*"))
+	if err != nil || len(matches) == 0 {
+		return "", fmt.Errorf("no picture with id %s was kept; ask for it again", id)
+	}
+	return matches[0], nil
 }
 
 // create writes a new private file and returns its path.

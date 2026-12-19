@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,7 +40,8 @@ func (r Request) Input() string {
 	return b.String()
 }
 
-// Reply is the outcome of a turn. Messages is never empty.
+// Reply is the outcome of a turn. Messages is empty only when the harness
+// posted a tool's result itself (OutcomeTool).
 type Reply struct {
 	Messages []string // plain channel messages, in order
 	Outcome  string   // OutcomeReply, OutcomePolicy, OutcomeBlocked or OutcomeFailed
@@ -61,6 +63,8 @@ const (
 	OutcomePolicy  = "policy"
 	OutcomeBlocked = "blocked"
 	OutcomeFailed  = "failed"
+	OutcomeTool    = "tool" // a tool's result was posted by the harness
+	OutcomeOff     = "off"  // a picture was asked for and pictures are off
 )
 
 // Notice lines: one plain message each, in her voice. Silence is the worst
@@ -69,6 +73,14 @@ const (
 	NoticeBlocked = "my head just went blank, whatever i wanted to say got blocked on the way out. ask me again in a bit"
 	NoticeFailed  = "something broke on my end and i lost my words. give me a minute and try me again"
 	RefusalPolicy = "no, not that. tell me something else"
+	// NoticeImagesOff answers a request for a picture while the image tools
+	// are off: no NanoGPT key.
+	NoticeImagesOff = "pictures are off right now, oppa. my camera is unplugged, so i can't make one or look at any"
+	// ImageWork is how long a turn may take once a tool acknowledged long
+	// work: the deadline counts from the acknowledgement.
+	ImageWork = 15 * time.Minute
+	// ImageNote is appended to the system prompt when the image tools are on.
+	ImageNote = "You can make and look at pictures with three tools. take_a_picture turns a short wish into one picture of you; it takes a minute or two and costs money. Never describe your face, hair or body in the wish: the booth knows your references. look_at_image sees a picture he sent (it appears in his message as [image: followed by an id]); pass that id and, if you like, a question. restyle_image recreates a picture with you in it: give the id of a picture he sent, or mine for the last picture you sent in this channel, and a note. In your own earlier turns, [picture] is a picture you already sent in this conversation: do not make the same one again, say so instead. Every call sends the short line you pass as say at once, in your own voice; the picture or the reason follows by itself, so write nothing else with the call."
 )
 
 // Decision is the verdict of a Policy.
@@ -82,6 +94,47 @@ type Policy interface {
 	Check(msg Request) Decision
 }
 
+// pictureWords are what asks for a picture when no picture can be made.
+var pictureWords = regexp.MustCompile(`(?i)\b(?:pics?|pictures?|photos?|images?|selfies?|draw|drawing|paint|sketch)\b`)
+
+// WantsPicture reports whether a message asks for a picture, loosely: a
+// false positive only costs one line saying pictures are off.
+func WantsPicture(text string) bool { return pictureWords.MatchString(text) }
+
+// TurnState says what the tools of one turn did.
+type TurnState struct {
+	Posted bool // the harness posted a tool's result itself; the model's text is not sent
+}
+
+// Toolkit adds typed tools to a turn: the image tools. The engine holds nil
+// for it when they are off, and then a request for a picture gets one line.
+type Toolkit interface {
+	// Tools returns the tools of the turn and the state they report to.
+	Tools(ctx context.Context, msg Request) (tools []fantasy.AgentTool, state *TurnState)
+}
+
+// Budget moves the deadline of a turn when long work starts. The router
+// puts one in the context; a tool acknowledges with Budget(ctx).Put.
+type Budget interface {
+	Put(work time.Duration)
+}
+
+type budgetKey struct{}
+
+// WithBudget carries b in ctx.
+func WithBudget(ctx context.Context, b Budget) context.Context {
+	return context.WithValue(ctx, budgetKey{}, b)
+}
+
+// BudgetOf returns the budget of the turn, or nil.
+func BudgetOf(ctx context.Context) Budget {
+	b, ok := ctx.Value(budgetKey{}).(Budget)
+	if !ok {
+		return nil
+	}
+	return b
+}
+
 // Generator produces one completion for a system prompt and a user message.
 type Generator interface {
 	Generate(ctx context.Context, system, user string) (string, error)
@@ -92,7 +145,8 @@ type Generator interface {
 type Completion struct {
 	System   string
 	Messages []fantasy.Message
-	Tool     fantasy.AgentTool // nil: no tool
+	Tools    []fantasy.AgentTool // the channel tool and, when on, the image tools
+	State    *TurnState          // what the image tools report to
 }
 
 // Outcome is a provider answer with its measurements.
@@ -133,6 +187,11 @@ type Engine struct {
 	// the channel's recent messages and offers the channel tool.
 	Store   window.Store
 	Builder *window.Builder
+	// Toolkit adds the image tools; nil when they are off.
+	Toolkit Toolkit
+	// Put moves the deadline of the turn when a tool starts long work; nil
+	// in tests that do not care.
+	Put func(time.Duration)
 	// WindowTimeout bounds the channel read; zero means DefaultWindowTimeout.
 	// A slow, rate-limited or failed read costs the window, never the reply.
 	WindowTimeout time.Duration
@@ -147,7 +206,12 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 			return Reply{Messages: []string{RefusalPolicy}, Outcome: OutcomePolicy, Reason: d.Reason}
 		}
 	}
-	text, stats, err := e.complete(ctx, msg)
+	if e.Toolkit == nil && WantsPicture(msg.Text) {
+		const reason = "image tools are off"
+		e.log(msg, OutcomeOff, reason)
+		return Reply{Messages: []string{NoticeImagesOff}, Outcome: OutcomeOff, Reason: reason}
+	}
+	done, err := e.complete(ctx, msg)
 	if err != nil {
 		outcome, notice := OutcomeFailed, NoticeFailed
 		if errors.Is(err, ErrBlocked) {
@@ -156,34 +220,56 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		e.log(msg, outcome, err.Error())
 		return Reply{Messages: []string{notice}, Outcome: outcome, Reason: err.Error()}
 	}
-	messages := Format(text)
+	if done.posted {
+		e.log(msg, OutcomeTool, "")
+		return Reply{Outcome: OutcomeTool, Stats: done.stats}
+	}
+	messages := Format(done.text)
 	if len(messages) == 0 {
 		const reason = "provider returned an empty answer"
 		e.log(msg, OutcomeBlocked, reason)
 		return Reply{Messages: []string{NoticeBlocked}, Outcome: OutcomeBlocked, Reason: reason}
 	}
 	e.log(msg, OutcomeReply, "")
-	return Reply{Messages: messages, Outcome: OutcomeReply, Stats: stats}
+	return Reply{Messages: messages, Outcome: OutcomeReply, Stats: done.stats}
 }
 
 // complete calls the model and enforces the English rule: Hangul triggers
 // exactly one regeneration with a reminder; if Hangul remains, the answer is
 // sent anyway and logged.
-func (e *Engine) complete(ctx context.Context, msg Request) (string, Stats, error) {
-	var stats Stats
-	c, err := e.completion(ctx, msg, &stats)
+// done is the outcome of the model calls of a turn.
+type done struct {
+	text   string
+	stats  Stats
+	posted bool // a tool's result was posted by the harness
+}
+
+func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
+	var out done
+	c, err := e.completion(ctx, msg, &out.stats)
 	if err != nil {
 		e.log(msg, "window_failed", err.Error())
 		c = Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
 	}
-	answer, err := e.run(ctx, c, msg.Input(), &stats)
+	text, err := e.answer(ctx, c, msg, &out.stats)
+	if c.State != nil {
+		out.posted = c.State.Posted
+	}
+	out.text = text
+	return out, err
+}
+
+// answer is the final text of the model calls of a turn, after the English
+// rule and the guard against degenerate output.
+func (e *Engine) answer(ctx context.Context, c Completion, msg Request, stats *Stats) (string, error) {
+	answer, err := e.run(ctx, c, msg.Input(), stats)
 	if err != nil {
-		return "", stats, err
+		return "", err
 	}
 	if HasHangul(answer.Text) {
 		c.System += "\n\n" + HangulReminder
-		if answer, err = e.run(ctx, c, msg.Input(), &stats); err != nil {
-			return "", stats, err
+		if answer, err = e.run(ctx, c, msg.Input(), stats); err != nil {
+			return "", err
 		}
 		if HasHangul(answer.Text) {
 			e.log(msg, "hangul_persisted", "answer still contains Hangul after one regeneration; sending it anyway")
@@ -193,15 +279,15 @@ func (e *Engine) complete(ctx context.Context, msg Request) (string, Stats, erro
 		// a decoding breakdown: one regeneration, then only the text before
 		// the run
 		e.log(msg, "broken_answer", "degenerate output; regenerating once")
-		if answer, err = e.run(ctx, c, msg.Input(), &stats); err != nil {
-			return "", stats, err
+		if answer, err = e.run(ctx, c, msg.Input(), stats); err != nil {
+			return "", err
 		}
 		if before, still := Broken(answer.Text); still {
 			e.log(msg, "broken_answer", "still degenerate after one regeneration; sending the text before the run")
 			answer.Text = before
 		}
 	}
-	return answer.Text, stats, nil
+	return answer.Text, nil
 }
 
 // run makes one provider call, through the context generator when the
@@ -224,6 +310,10 @@ func (e *Engine) run(ctx context.Context, c Completion, user string, stats *Stat
 // of its channel (when on), then the new message.
 func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Completion, error) {
 	c := Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
+	if e.Toolkit != nil {
+		c.Tools, c.State = e.Toolkit.Tools(ctx, msg)
+		c.System += "\n\n" + ImageNote
+	}
 	if e.Store == nil || e.Builder == nil || e.Builder.Config.Messages <= 0 {
 		return c, nil
 	}
@@ -247,7 +337,7 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	stats.WindowMessages, stats.WindowChars = w.Messages, w.Chars
 	c.Messages = append(w.Prompt(), fantasy.NewUserMessage(msg.Input()))
 	c.System += "\n\n" + ToolNote(w.Oldest)
-	c.Tool = window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log)
+	c.Tools = []fantasy.AgentTool{window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log)}
 	return c, nil
 }
 
