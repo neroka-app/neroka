@@ -167,6 +167,91 @@ file `lock.json`. They are private data: nothing of them belongs in the reposito
 log. `infra/compose/.env` already holds `NEROKA_NANOGPT_API_KEY`; it is applied together
 with the image that knows the variable (`tofu plan` shows that pending change until then).
 
+## Reading the logs
+
+The service writes one JSON object per line to stdout; Docker keeps the last 10 MB in three
+files (`docker logs` reads all three). Nothing in them is a secret: no tokens, no message
+text, no prompt text. Message and channel ids stand in for the content.
+
+```sh
+ssh root@neroka.bot 'docker logs neroka --since 1h'
+ssh root@neroka.bot 'docker logs neroka 2>&1 | grep -v "\"level\":\"INFO\""'
+```
+
+### The line kinds
+
+Start-up, in this order:
+
+    {"time":"…T14:25:02.367862513Z","level":"INFO","msg":"persona loaded","source":"/data/persona/system.md","chars":4830}
+    {"time":"…T14:25:02.80692471Z","level":"INFO","msg":"neroka starting","version":"main","commit":"38cef2de…","listen":"0.0.0.0:8080","model":"glm-5.4"}
+    {"time":"…T14:25:03.03867226Z","level":"INFO","msg":"gateway online","bot_id":"1477021077053112445","guilds":1,"channels":2}
+    {"time":"…","level":"INFO","msg":"start-up notice posted","channel_id":"1583798163943194666"}
+
+- `source` is the persona in force: the override file, or `embedded`. `chars` its length.
+- `guilds` and `channels` are the sizes of `NEROKA_GUILDS` and `NEROKA_CHANNELS`: `channels`
+  must be 2 in production (`general`, `smoke`); 0 means she answers everywhere, `ci-tests`
+  included.
+- Without the notice line, a `WARN … "ops channel is a persona channel; no start-up
+  notice"` follows: `NEROKA_OPS_CHANNEL` is in `NEROKA_CHANNELS`.
+- On a stop: `{"level":"INFO","msg":"neroka stopped"}`.
+
+One line per turn, written when the answer has been sent:
+
+    {"time":"…T14:25:45.898793881Z","level":"INFO","msg":"turn","window_messages":6,"window_chars":350,"tool_calls":0,"cached_prompt_tokens":0,"channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","latency":3482566433,"reply_message_id":"1583852849320955965"}
+
+- `outcome` is `reply`, `off` (outside her channels), `tool` (she called a tool instead),
+  `blocked` (the policy hook refused), `policy_denied`, `window_failed`,
+  `textual_tool_call`.
+- `latency` is in nanoseconds: 3482566433 is 3.5 s from the message to the first reply sent.
+- `window_messages` and `window_chars` are the conversation window the model was given;
+  `tool_calls` how many tool calls the turn made; `cached_prompt_tokens` the prompt tokens
+  the provider served from its cache.
+- `author` is the display name of the sender, a webhook name for probes.
+- `reply_message_id` is the first message she sent; a turn of several lines logs one line
+  per message sent, all with the same `message_id`.
+
+Its shadow, logged for every turn at `WARN` whatever the outcome:
+
+    {"time":"…T14:25:45.265384314Z","level":"WARN","msg":"turn_detail","channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","reason":""}
+
+`reason` is empty on a normal answer and otherwise the detail of the outcome: the policy
+hook's reason, the window error, the tool's name, `hangul_persisted`, `broken_answer`.
+
+Tool lines exist in the code but not yet in the running image; they appear with the build
+that wires the picture tools: `INFO "tool read"` (a lookup of earlier messages:
+`channel_id`, `before`, `limit`, `count`) and `INFO "image tool"` (`tool`,
+`channel_id`, `ok`, `reason_code`, `cost_usd`, `latency_ms`; a lookup adds `request_id`).
+Until then the cost of the tools is only in the ledger,
+`/opt/neroka/data/ledger/<UTC day>.json`.
+
+Send failures and refusals, all `WARN` with an `err` field: `acknowledgement not sent`,
+`picture not sent`, `reason not sent`, `line not sent`, `tool read failed`, `inbound picture
+not kept`. `ERROR` has one source, the health endpoint (`health: write response`); anything
+else that goes wrong is a `WARN` with a reason.
+
+### What is healthy
+
+The four start-up lines in order; then, per message, a `turn` line with `outcome: reply`
+and its `turn_detail` twin with an empty `reason`; and nothing above `WARN`. Several
+`turn` lines with the same `message_id` are one answer in several messages.
+
+### What points where
+
+- A question she did not answer: find her `message_id` in a `turn` line. No line: the router
+  dropped it (not her channel, another bot, herself). `outcome` other than `reply`: read it
+  and the `reason` of the `turn_detail` line.
+- `outcome: tool` with no `image tool` line after it: the tool was disabled, most likely no
+  `NEROKA_NANOGPT_API_KEY`, or the assets failed to load; the reply she sent says which.
+- `image tool` with `ok: false`: `reason_code` names the cause (`refused_by_provider`,
+  `timeout`, `rate_limit…`, `spend_cap`, `policy`, `gate_failed`, `assets_changed`, …).
+  With `ok: true` the cost is in `cost_usd`; a missing cost is a failed check.
+- A slow turn: `latency` over a minute on a `turn` line, or `latency_ms` over 240000 on a
+  tool line (the deadline).
+- A window that will not fit: `window_chars` growing towards its limit, `tool_calls` above
+  zero on many turns in a row (she reads back a lot).
+- `cached_prompt_tokens` at 0 for hours: the cache is not being hit; costs more, answers
+  not slower.
+
 ## Smoke test
 
 `.github/workflows/smoke.yml` runs `infra/smoke/smoke.sh` every hour and on demand: it finds
