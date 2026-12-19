@@ -73,8 +73,13 @@ from the environment, the stack's environment file enters the state only as a ha
 
 ### Watchtower and OpenTofu
 
-Watchtower changes the running container outside OpenTofu. How OpenTofu reacts is recorded
-below once the first such update has been observed (see "Drift").
+Watchtower changes the running container outside OpenTofu, and OpenTofu does not object:
+the `docker_compose` resource records only a hash of the Compose file and the environment
+file, not the image the container runs. Observed on 19 December 2026: Docker Hub repointed
+`neroka/neroka:main`, Watchtower swapped the container a minute later, and `tofu plan`
+reported "No changes". Nothing has to be ignored, and a later `tofu apply` for a real
+configuration change recreates the containers with whatever image `main` names at that
+moment (`pull_policy: always`).
 
 ## Rollback
 
