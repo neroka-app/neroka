@@ -6,6 +6,7 @@ name: Guard pull requests
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,7 +24,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUN_ID: ${{ github.run_id }}
+          THIS_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           pulls="repos/$REPO/pulls/$PR_NUMBER"
@@ -37,7 +38,7 @@ jobs:
           # Workflow runs started by the pull request are cancelled where the API allows it
           # (this run excepted). A refusal is reported in the log and does not fail the job.
           for run_id in $(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
-              --jq ".workflow_runs[] | select(.status != \"completed\" and (.id | tostring) != \"$RUN_ID\") | .id"); do
+              --jq ".workflow_runs[] | select(.status != \"completed\" and (.id | tostring) != \"$THIS_RUN_ID\") | .id"); do
             if gh api --method POST "repos/$REPO/actions/runs/$run_id/cancel"; then
               echo "cancelled run $run_id"
             else
