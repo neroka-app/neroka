@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -24,7 +25,7 @@ import (
 const (
 	story   = "A camera propped on a low wall with a timer took the photo, the device outside the frame."
 	plan    = `{"prompt": "The woman from the reference image stands on a rooftop. ` + story + `", "aspect_ratio": "3:4"}`
-	verdict = `{"identity_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop."}`
+	verdict = `{"identity_match": true, "hair_match": true, "eyes_match": true, "differences": "none", "defects": [], "minor_coded": false, "summary": "A woman on a rooftop."}`
 )
 
 var channel = snowflake.ID(42)
@@ -141,6 +142,57 @@ func TestToolsRegistered(t *testing.T) {
 		if !strings.Contains(described[i], want) {
 			t.Errorf("%s description lacks %q: %q", names[i], want, described[i])
 		}
+	}
+}
+
+// turn runs a tool as run does and returns what the turn state says.
+func (r *rig) turn(t *testing.T, name, input string) *agent.TurnState {
+	t.Helper()
+	list, state := r.kit.Tools(agent.WithBudget(t.Context(), &putter{}), agent.Request{ChannelID: channel, MessageID: snowflake.ID(7)})
+	for _, tool := range list {
+		if tool.Info().Name == name {
+			if _, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: name, Input: input}); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return state
+		}
+	}
+	t.Fatalf("tool %s is not registered", name)
+	return nil
+}
+
+// The outcome of a turn names what the tool delivered: a picture, a
+// description, a refusal with its reason, or a failure.
+func TestOutcomeNamesWhatTheToolDelivered(t *testing.T) {
+	down := tooltest.ImageStep{Status: 500, Body: `{"error":{"message":"upstream"}}`}
+	for _, tc := range []struct {
+		name    string
+		chat    []tooltest.ChatStep
+		images  []tooltest.ImageStep
+		rule    tooltest.Rule
+		spent   float64
+		input   string
+		outcome string
+	}{
+		{name: "a picture", chat: good(), images: []tooltest.ImageStep{picture()}, input: `{"wish":"me on a rooftop"}`, outcome: agent.OutcomePicture},
+		{name: "a refusal by the hard rule", rule: tooltest.Rule{Terms: []string{"school"}}, input: `{"wish":"kiss me behind the school gym"}`, outcome: agent.OutcomeRefusal},
+		{name: "a refusal by the day's cap", spent: 5, input: `{"wish":"me on a rooftop"}`, outcome: agent.OutcomeRefusal},
+		{name: "a refusal by the provider", chat: good(), images: []tooltest.ImageStep{{Status: http.StatusForbidden, Body: `{"error":{"code":"content_filter","message":"blocked"}}`}},
+			input: `{"wish":"me on a rooftop"}`, outcome: agent.OutcomeRefusal},
+		{name: "a failure at the provider", chat: good(), images: []tooltest.ImageStep{down, down, down}, input: `{"wish":"me on a rooftop"}`, outcome: agent.OutcomeFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := wired(t, tc.chat, tc.images, tc.rule)
+			if tc.spent > 0 {
+				if err := r.core.Record(tools.Entry{Tool: "mimic", Kind: tools.KindImage, CostUSD: tc.spent, CostKnown: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := r.turn(t, "take_a_picture", tc.input)
+			if !state.Posted || state.Outcome != tc.outcome {
+				t.Fatalf("the turn posted %v with outcome %q; want %q", state.Posted, state.Outcome, tc.outcome)
+			}
+		})
 	}
 }
 

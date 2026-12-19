@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -173,7 +174,7 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 				t.ack(ctx, ch, in.Say, ackPicture)
 				if t.repeat(ch, in.Wish) {
 					t.post(ctx, ch, repeatLine, TakeName, "repeat", started)
-					state.Posted = true
+					state.Outcome, state.Posted = agent.OutcomeRefusal, true
 					return over(), nil
 				}
 				res := t.booth.Run(ctx, photobooth.Input{Wish: in.Wish, AspectRatio: in.AspectRatio})
@@ -181,7 +182,7 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 					t.remember(ch, in.Wish, res.Path)
 				}
 				t.deliver(ctx, ch, TakeName, res.Result, res.Images, res.Path, res.CostUSD, started)
-				state.Posted = true
+				state.Outcome, state.Posted = outcomeOf(TakeName, res.Result), true
 				return over(), nil
 			}),
 		fantasy.NewAgentTool(LookName,
@@ -198,8 +199,10 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 				t.log.Info("image tool", "tool", LookName, "channel_id", ch.String(), "ok", d.OK, "reason_code", d.ReasonCode,
 					"cost_usd", d.Usage.CostUSD, "request_id", d.RequestID, "latency_ms", time.Since(started).Milliseconds())
 				if !d.OK {
+					state.Outcome = outcomeOf(LookName, d.Result)
 					return fantasy.NewTextErrorResponse("i could not look at it: " + d.Reason), nil
 				}
+				state.Outcome = agent.OutcomeDescription
 				return fantasy.NewTextResponse(d.Text()), nil
 			}),
 		fantasy.NewAgentTool(RestyleName,
@@ -216,7 +219,7 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 					t.rememberMine(ch, res.Path)
 				}
 				t.deliver(ctx, ch, RestyleName, res.Result, res.Images, res.Path, res.CostUSD, started)
-				state.Posted = true
+				state.Outcome, state.Posted = outcomeOf(RestyleName, res.Result), true
 				return over(), nil
 			}),
 	}, state
@@ -252,37 +255,92 @@ func (t *Toolkit) ack(ctx context.Context, ch snowflake.ID, say string, lines []
 	}
 }
 
+// postTimeout bounds one posting to the channel; postAttempts is how often
+// it is tried, a moment apart.
+const (
+	postTimeout  = 30 * time.Second
+	postAttempts = 3
+)
+
 // deliver posts the result of a picture tool: the checked picture with a
 // caption, or one plain line with the reason. The acknowledgement has gone
-// out already; this never comes first. attempts are the provider calls the
-// picture took, for the log.
+// out already; this never comes first, and it outlives the turn's deadline:
+// after an acknowledgement the turn always ends with a line. attempts are
+// the provider calls the picture took, for the log.
 func (t *Toolkit) deliver(ctx context.Context, ch snowflake.ID, name string, res tools.Result, attempts []tools.Attempt, path string, cost float64, started time.Time) {
 	ids := make([]string, 0, len(attempts))
 	for _, a := range attempts {
 		ids = append(ids, a.RequestID)
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postTimeout)
+	defer cancel()
+	var err error
 	if res.OK {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			err = t.poster.File(ctx, ch, filepath.Base(path), data, captions[rand.IntN(len(captions))])
+		var data []byte
+		if data, err = os.ReadFile(path); err == nil {
+			caption := captions[rand.IntN(len(captions))]
+			err = retryPost(ctx, func() error { return t.poster.File(ctx, ch, filepath.Base(path), data, caption) })
 		}
-		if err != nil {
-			t.log.Warn("picture not sent", "channel_id", ch.String(), "err", err.Error())
-		}
-	} else if err := t.poster.Say(ctx, ch, reasonLine(res.Reason)); err != nil {
-		t.log.Warn("reason not sent", "channel_id", ch.String(), "err", err.Error())
+	} else {
+		err = retryPost(ctx, func() error { return t.poster.Say(ctx, ch, reasonLine(res.Reason)) })
 	}
-	t.log.Info("image tool", "tool", name, "channel_id", ch.String(), "ok", res.OK, "reason_code", res.ReasonCode,
-		"cost_usd", cost, "request_ids", strings.Join(ids, " "), "latency_ms", time.Since(started).Milliseconds())
+	if err != nil {
+		t.log.Warn("result not sent", "tool", name, "channel_id", ch.String(), "ok", res.OK, "err", err.Error())
+	}
+	t.logTool(name, ch, res, cost, ids, time.Since(started))
 }
 
 // post sends one line as the whole result of a call.
 func (t *Toolkit) post(ctx context.Context, ch snowflake.ID, line, name, code string, started time.Time) {
-	if err := t.poster.Say(ctx, ch, line); err != nil {
-		t.log.Warn("line not sent", "channel_id", ch.String(), "err", err.Error())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postTimeout)
+	defer cancel()
+	if err := retryPost(ctx, func() error { return t.poster.Say(ctx, ch, line) }); err != nil {
+		t.log.Warn("result not sent", "tool", name, "channel_id", ch.String(), "err", err.Error())
 	}
-	t.log.Info("image tool", "tool", name, "channel_id", ch.String(), "ok", false, "reason_code", code,
-		"latency_ms", time.Since(started).Milliseconds())
+	t.logTool(name, ch, tools.Fail(code, line), 0, nil, time.Since(started))
+}
+
+// logTool writes the line of one image tool call: what it delivered, and
+// for every failure the provider's reason and request id.
+func (t *Toolkit) logTool(name string, ch snowflake.ID, res tools.Result, cost float64, ids []string, took time.Duration) {
+	fields := []any{"tool", name, "channel_id", ch.String(), "ok", res.OK, "reason_code", res.ReasonCode, "cost_usd", cost,
+		"request_ids", strings.Join(ids, " "), "latency_ms", took.Milliseconds()}
+	if !res.OK {
+		fields = append(fields, "reason", res.Reason, "provider_request_id", res.RequestID)
+	}
+	t.log.Info("image tool", fields...)
+}
+
+// retry runs a posting until it succeeds or postAttempts are over, a moment
+// apart: the channel's rate limit answers a burst.
+func retryPost(ctx context.Context, post func() error) error {
+	var err error
+	for range postAttempts {
+		if err = post(); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return err
+}
+
+// outcomeOf names how a tool's call ended: a picture, a description, a
+// refusal with its reason, or a failure.
+func outcomeOf(name string, res tools.Result) string {
+	if res.OK {
+		if name == LookName {
+			return agent.OutcomeDescription
+		}
+		return agent.OutcomePicture
+	}
+	if res.ReasonCode == "repeat" || slices.Contains(tools.RefusalCodes, res.ReasonCode) {
+		return agent.OutcomeRefusal
+	}
+	return agent.OutcomeFailure
 }
 
 // found is a resolved picture: its path, or why it is missing.

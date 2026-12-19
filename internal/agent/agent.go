@@ -67,6 +67,14 @@ const (
 	OutcomeFailed  = "failed"
 	OutcomeTool    = "tool" // a tool's result was posted by the harness
 	OutcomeOff     = "off"  // a picture was asked for and pictures are off
+
+	// OutcomePicture and its kind name what a turn that ran an image tool
+	// delivered, by what reached the channel.
+	OutcomePicture     = "picture"     // a picture
+	OutcomeDescription = "description" // what a picture shows
+	OutcomeRefusal     = "refusal"     // a line with the reason the tool refused
+	OutcomeFailure     = "failure"     // a line with the reason the tool failed
+	OutcomeBusy        = "busy"        // the turn before hers in the channel was still running
 )
 
 // Notice lines: one plain message each, in her voice. Silence is the worst
@@ -74,6 +82,9 @@ const (
 const (
 	NoticeBlocked = "my head just went blank, whatever i wanted to say got blocked on the way out. ask me again in a bit"
 	NoticeFailed  = "something broke on my end and i lost my words. give me a minute and try me again"
+	// NoticeBusy answers a message that waited for the turn before it in the
+	// channel longer than a turn should make her wait.
+	NoticeBusy    = "still on the last one, oppa. one at a time"
 	RefusalPolicy = "no, not that. tell me something else"
 	// NoticeImagesOff answers a request for a picture while the image tools
 	// are off: no NanoGPT key.
@@ -191,6 +202,10 @@ func herSay(text string) string {
 // TurnState says what the tools of one turn did.
 type TurnState struct {
 	Posted bool // the harness posted a tool's result itself; the model's text is not sent
+	// Outcome names what the tool delivered: OutcomePicture,
+	// OutcomeDescription, OutcomeRefusal or OutcomeFailure. Empty leaves
+	// OutcomeTool.
+	Outcome string
 }
 
 // Toolkit adds typed tools to a turn: the image tools. The engine holds nil
@@ -352,8 +367,12 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		return Reply{Messages: []string{notice}, Outcome: outcome, Reason: err.Error()}
 	}
 	if done.posted {
-		e.log(msg, OutcomeTool, "")
-		return Reply{Outcome: OutcomeTool, Stats: done.stats}
+		outcome := done.outcome
+		if outcome == "" {
+			outcome = OutcomeTool
+		}
+		e.log(msg, outcome, "")
+		return Reply{Outcome: outcome, Stats: done.stats}
 	}
 	messages := Format(done.text)
 	if kept := slices.DeleteFunc(messages, LooksLikeToolCall); len(kept) != len(messages) {
@@ -368,8 +387,12 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		e.log(msg, OutcomeBlocked, reason)
 		return Reply{Messages: []string{NoticeBlocked}, Outcome: OutcomeBlocked, Reason: reason}
 	}
-	e.log(msg, OutcomeReply, "")
-	return Reply{Messages: messages, Outcome: OutcomeReply, Stats: done.stats}
+	outcome := OutcomeReply
+	if done.outcome != "" {
+		outcome = done.outcome // a description the model wrote from what the tool saw
+	}
+	e.log(msg, outcome, "")
+	return Reply{Messages: messages, Outcome: outcome, Stats: done.stats}
 }
 
 // complete calls the model and enforces the English rule: Hangul triggers
@@ -377,21 +400,23 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 // sent anyway and logged.
 // done is the outcome of the model calls of a turn.
 type done struct {
-	text   string
-	stats  Stats
-	posted bool // a tool's result was posted by the harness
+	text    string
+	stats   Stats
+	posted  bool   // a tool's result was posted by the harness
+	outcome string // what the tool delivered; see TurnState.Outcome
 }
 
 func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
 	var out done
 	c, err := e.completion(ctx, msg, &out.stats)
 	if err != nil {
+		// the window is lost, not the turn: the image tools stay offered
 		e.log(msg, "window_failed", err.Error())
-		c = Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
+		c = e.base(ctx, msg)
 	}
 	text, err := e.answer(ctx, c, msg, &out.stats)
 	if c.State != nil {
-		out.posted = c.State.Posted
+		out.posted, out.outcome = c.State.Posted, c.State.Outcome
 	}
 	out.text = text
 	if err != nil || c.State == nil || out.posted {
@@ -471,11 +496,7 @@ func (e *Engine) run(ctx context.Context, c Completion, user string, stats *Stat
 // completion builds the provider call for a message: the conversation window
 // of its channel (when on), then the new message.
 func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Completion, error) {
-	c := Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
-	if e.Toolkit != nil {
-		c.Tools, c.State = e.Toolkit.Tools(ctx, msg)
-		c.System += "\n\n" + ImageNote
-	}
+	c := e.base(ctx, msg)
 	if e.Store == nil || e.Builder == nil || e.Builder.Config.Messages <= 0 {
 		return c, nil
 	}
@@ -502,6 +523,17 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	// the channel tool joins the image tools; it never replaces them
 	c.Tools = append(c.Tools, window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log))
 	return c, nil
+}
+
+// base is the turn without its window: the system prompt with the image
+// note, the image tools, and the message.
+func (e *Engine) base(ctx context.Context, msg Request) Completion {
+	c := Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
+	if e.Toolkit != nil {
+		c.Tools, c.State = e.Toolkit.Tools(ctx, msg)
+		c.System += "\n\n" + ImageNote
+	}
+	return c
 }
 
 func (e *Engine) log(msg Request, outcome, reason string) {
