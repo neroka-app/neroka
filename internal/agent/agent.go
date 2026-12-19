@@ -121,13 +121,15 @@ type Toolkit interface {
 // do this in place of a structured call; seen in the pipeline.
 var textualCall = regexp.MustCompile(`(?s)^\s*(take_a_picture|look_at_image|restyle_image)\s*:\s*(\{.*\})\s*$`)
 
-// TextualCall reports a tool call the model wrote as text, if the answer is
-// only that. An ordinary answer gives an empty Tool.
+// TextCall is a tool call the model wrote as text: the tool's name and
+// its JSON input.
 type TextCall struct {
 	Name  string
 	Input string
 }
 
+// TextualCall reports a tool call the model wrote as text, when the answer
+// is only that; any other answer reports false.
 func TextualCall(text string) (TextCall, bool) {
 	m := textualCall.FindStringSubmatch(text)
 	if m == nil {

@@ -65,7 +65,7 @@ func TestPictureFlow(t *testing.T) {
 	again, _ := firstReply(ctx, t, c, secondID, 60*time.Second)
 	t.Logf("the same wish again, after a moment: %q", oneLine(again.Content))
 	time.Sleep(10 * time.Second)
-	all, err := c.botMessagesSince(ctx, mustID(secondID))
+	all, err := readChannel(ctx, c, mustID(secondID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +77,21 @@ func TestPictureFlow(t *testing.T) {
 	t.Logf("cost of the flow: %s", costOf(t))
 }
 
+// readChannel lists the bot's messages after an id, waiting out a rate
+// limit: other runs share the channel's read budget.
+func readChannel(ctx context.Context, c *client, since int64) ([]message, error) {
+	var found []message
+	var err error
+	for range 6 {
+		found, err = c.botMessagesSince(ctx, since)
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			return found, err
+		}
+		time.Sleep(5 * time.Second)
+	}
+	return found, err
+}
+
 // firstReply waits for the first message of the bot after a probe and
 // returns it with how long it took.
 func firstReply(ctx context.Context, t *testing.T, c *client, probeID string, limit time.Duration) (message, time.Duration) {
@@ -84,7 +99,7 @@ func firstReply(ctx context.Context, t *testing.T, c *client, probeID string, li
 	started := time.Now()
 	since := mustID(probeID)
 	for {
-		found, err := c.botMessagesSince(ctx, since)
+		found, err := readChannel(ctx, c, since)
 		if err != nil {
 			t.Fatalf("read the channel: %v", err)
 		}
@@ -105,7 +120,7 @@ func pictureOrLine(ctx context.Context, t *testing.T, c *client, probeID string,
 	started := time.Now()
 	since := mustID(probeID)
 	for {
-		found, err := c.botMessagesSince(ctx, since)
+		found, err := readChannel(ctx, c, since)
 		if err != nil {
 			t.Fatalf("read the channel: %v", err)
 		}
