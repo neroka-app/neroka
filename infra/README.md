@@ -1,27 +1,31 @@
 # Neroka infrastructure
 
 Everything the service runs on, as code: one UpCloud Starter server (Debian 13 with Docker
-Engine, the Compose plugin and unattended-upgrades, prepared for the Compose stack in
-`compose/`) and one Cloudflare DNS record, the apex `neroka.bot`, pointing at it.
+Engine, the Compose plugin and unattended-upgrades), one Cloudflare DNS record, the apex
+`neroka.bot`, pointing at it, and the Docker Compose stack in `compose/` (the application and
+Watchtower) running on it.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `versions.tf` | OpenTofu and the pinned providers (`UpCloudLtd/upcloud`, `cloudflare/cloudflare`) |
+| `versions.tf` | OpenTofu and the pinned providers (`UpCloudLtd/upcloud`, `cloudflare/cloudflare`, `kreuzwerker/docker`) |
 | `variables.tf` | Zone, plan, hostname, template, public SSH key, DNS zone (`neroka.bot`) |
 | `main.tf` | The server: one public IPv4, the smallest system storage the template allows, root login by SSH key only |
 | `cloudinit.yaml` | User data applied on the first boot |
 | `cloudflare.tf` | A record at the zone apex, `neroka.bot`, DNS only |
 | `outputs.tf` | `public_ipv4`, `hostname`, `ssh_command` |
+| `compose.tf` | The stack, deployed over SSH through the Docker provider (`docker_compose`) |
 | `compose/` | The Compose stack and the template of its environment file |
 | `smoke/smoke.sh` | Smoke test of the live instance through Discord (hourly workflow) |
 | `../docs/ops.md` | Day-to-day operations |
 
 ## Usage
 
-Requirements: OpenTofu 1.8 or newer (`brew install opentofu`) and the credentials as
-environment variables:
+Requirements: OpenTofu 1.8 or newer (`brew install opentofu`), the stack's environment file
+`compose/.env` (copy `compose/.env.example`, fill it in; it is git-ignored), the private key
+`~/.ssh/id_ed25519` (the Docker provider reaches the server over SSH with it), and the
+credentials as environment variables:
 
 ```sh
 export UPCLOUD_TOKEN=...         # UpCloud bearer token
@@ -57,6 +61,13 @@ template (10 GB), which every Starter plan includes. Larger plans: `STARTER-2xCP
 `STARTER-2xCPU-4GB`, `STARTER-4xCPU-8GB` and so on (all listed at
 <https://upcloud.com/pricing/>); the `plan` variable accepts Starter plans only.
 
+## Changing the configuration
+
+`compose/.env` is the single place where the configuration of the running service changes;
+after editing it, `tofu plan` shows the stack's new hash and `tofu apply` recreates what
+differs. See `../docs/ops.md` for the variables that deserve care, for rolling back to a
+`sha-…` tag of the image, and for what Watchtower does.
+
 ## State
 
 The state is local: `infra/terraform.tfstate`, ignored by Git.
@@ -68,7 +79,8 @@ The state is local: `infra/terraform.tfstate`, ignored by Git.
 - On another machine: copy the backup to `infra/terraform.tfstate`, run `tofu init`, and
   `tofu plan` reports no changes.
 - The state holds no secrets: the tokens come from the environment and are never stored, the
-  root login is by SSH key only (no password is generated), and the user data is public.
+  root login is by SSH key only (no password is generated), the user data is public, and the
+  stack's environment file enters the state only as a hash.
 
 ## Changing the user data
 
