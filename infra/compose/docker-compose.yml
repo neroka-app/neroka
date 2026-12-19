@@ -1,8 +1,7 @@
 # Neroka stack: the application and Watchtower, which keeps the application image up to date.
 #
-# Not started yet. The next turn adds the environment file (compose/.env, git-ignored) and
-# deploys the stack through OpenTofu (Docker provider); until then this file is only the
-# agreed shape of the stack. See docs/ops.md.
+# Not started yet. The next step deploys it through OpenTofu (Docker provider) with the
+# environment file compose/.env (git-ignored); see docs/ops.md.
 name: neroka
 
 x-logging: &logging
@@ -18,21 +17,15 @@ services:
     restart: unless-stopped
     container_name: neroka
     env_file:
-      - .env
+      - .env # the application's NEROKA_* variables
     volumes:
-      # Container path is matched to the application's configuration in the next turn.
+      # NEROKA_DATA_DIR in the image; created by cloud-init with the image's user (uid 10001).
       - /opt/neroka/data:/data
     labels:
       # The only container Watchtower is allowed to update (see WATCHTOWER_LABEL_ENABLE below).
       com.centurylinklabs.watchtower.enable: "true"
     logging: *logging
-    healthcheck:
-      # Matched to the application's image in the next turn (endpoint, port, available tool).
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    # The image brings its own healthcheck (GET /healthz, Dockerfile HEALTHCHECK).
 
   watchtower:
     # nicholas-fedor/watchtower v1.25.1, pinned by digest (multi-arch index, amd64 among them).

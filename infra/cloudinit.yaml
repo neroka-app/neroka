@@ -3,7 +3,8 @@
 # existing server, so a change here replaces the server at the next apply.
 #
 # Installs Docker Engine and the compose plugin from Docker's own apt repository, enables the
-# Docker service, enables unattended-upgrades and creates the stack directory /opt/neroka.
+# Docker service, enables unattended-upgrades and creates the stack directory /opt/neroka with
+# the application's data directory, owned by the image's unprivileged user (uid 10001).
 # It contains no secrets: access is by SSH key only, tokens never live on this file.
 package_update: true
 ssh_pwauth: false
@@ -98,3 +99,4 @@ runcmd:
   - [systemctl, enable, --now, docker]
   - [systemctl, enable, --now, apt-daily-upgrade.timer]
   - [install, -d, -m, "0750", -o, root, -g, root, /opt/neroka]
+  - [install, -d, -m, "0750", -o, "10001", -g, "10001", /opt/neroka/data]

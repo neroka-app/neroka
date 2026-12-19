@@ -1,0 +1,30 @@
+name: Smoke test
+
+# Hourly check of the live instance (docs/ops.md): one unique message goes into the guild's
+# `smoke` channel through a webhook that exists only for this run, and the bot has 90 seconds
+# to answer. Needs only the repository secret DISCORD_BOT_TOKEN; nothing else is stored.
+on:
+  schedule:
+    - cron: "11 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Post and wait for the answer
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          SMOKE_WEBHOOK_FILE: ${{ runner.temp }}/smoke-webhook
+        run: infra/smoke/smoke.sh run
+      - name: Delete the webhook
+        if: always()
+        env:
+          SMOKE_WEBHOOK_FILE: ${{ runner.temp }}/smoke-webhook
+        run: infra/smoke/smoke.sh cleanup

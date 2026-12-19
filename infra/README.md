@@ -15,6 +15,7 @@ Engine, the Compose plugin and unattended-upgrades, prepared for the Compose sta
 | `cloudflare.tf` | A record at the zone apex, `neroka.bot`, DNS only |
 | `outputs.tf` | `public_ipv4`, `hostname`, `ssh_command` |
 | `compose/` | The Compose stack and the template of its environment file |
+| `smoke/smoke.sh` | Smoke test of the live instance through Discord (hourly workflow) |
 | `../docs/ops.md` | Day-to-day operations |
 
 ## Usage

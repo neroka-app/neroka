@@ -3,11 +3,12 @@
 ## Layout
 
 - Repository: `infra/` is the OpenTofu root module (server, DNS record) and holds `compose/`,
-  the Docker Compose stack with the template of its environment file. `infra/README.md`
-  explains the module; this page is the short guide for day-to-day work.
+  the Docker Compose stack with the template of its environment file, and `smoke/`, the
+  smoke test of the live instance. `infra/README.md` explains the module; this page is the
+  short guide for day-to-day work.
 - Server: `neroka.bot`, one UpCloud Starter server in New York (`us-nyc1`) on Debian 13.
   `/opt/neroka` (mode 0750, root) is the stack's directory and `/opt/neroka/data` the
-  application's data.
+  application's data (uid 10001, the user the image runs as).
 
 ## Reaching the server
 
@@ -65,8 +66,10 @@ rollback: its documentation describes none. Roll back by hand:
 - The Discord channel `ops`, created once with the bot token; its id goes into
   `infra/compose/.env` as `NEROKA_OPS_CHANNEL`. At every start the service posts
   `neroka <version> (<commit>) online` into `ops`.
-- `.github/workflows/smoke.yml`: every hour and on demand. With the repository secret
-  `DISCORD_BOT_TOKEN` it finds or creates the channel `smoke`, creates a webhook, posts a
-  unique message through it, polls the channel until the bot has answered (90 seconds) and
-  deletes the webhook again.
+- `.github/workflows/smoke.yml`: every hour and on demand it runs `infra/smoke/smoke.sh`,
+  which finds or creates the channel `smoke`, posts a unique message through a webhook that
+  exists only for that run, polls the channel until the bot has answered (90 seconds) and
+  deletes the webhook in an `always` step. It needs only the repository secret
+  `DISCORD_BOT_TOKEN`. `smoke` must be one of the channels in `NEROKA_CHANNELS`. By hand:
+  `DISCORD_BOT_TOKEN=... infra/smoke/smoke.sh run`.
 - Branch protection and auto-merge only once the service responds reliably.
