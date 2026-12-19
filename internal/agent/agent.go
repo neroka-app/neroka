@@ -4,10 +4,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,7 +82,7 @@ const (
 	// work: the deadline counts from the acknowledgement.
 	ImageWork = 15 * time.Minute
 	// ImageNote is appended to the system prompt when the image tools are on.
-	ImageNote = "You can make and look at pictures with three tools. take_a_picture turns a short wish into one picture of you; it takes a minute or two and costs money. Never describe your face, hair or body in the wish: the booth knows your references. look_at_image sees a picture he sent (it appears in his message as [image: followed by an id]); pass that id and, if you like, a question. restyle_image recreates a picture with you in it: give the id of a picture he sent, or mine for the last picture you sent in this channel, and a note. In your own earlier turns, [picture] is a picture you already sent in this conversation: do not make the same one again, say so instead. Every call sends the short line you pass as say at once, in your own voice; 	the picture or the reason follows by itself, so write nothing else with the call. A wish for a picture of you (take a picture, show me yourself, a selfie, send a photo) is not small talk: call take_a_picture right away, without reading the channel first, and say in the call the line that goes with the picture. Answering such a wish with talk alone, and no picture, is a failure."
+	ImageNote = "You can make and look at pictures with three tools. take_a_picture turns a short wish into one picture of you; it takes a minute or two and costs money. Never describe your face, hair or body in the wish: the booth knows your references. look_at_image sees a picture he sent (it appears in his message as [image: followed by an id]); pass that id and, if you like, a question. restyle_image recreates a picture with you in it: give the id of a picture he sent, or mine for the last picture you sent in this channel, and a note. In your own earlier turns, [picture] is a picture you already sent in this conversation: do not make the same one again, say so instead. Every call sends the short line you pass as say at once, in your own voice; the picture or the reason follows by itself, so write nothing else with the call. A wish for a picture of you (take a picture, show me yourself, a selfie, send a photo) is not small talk: call take_a_picture right away, before reading the channel, and say in the call the line that goes with the picture."
 )
 
 // Decision is the verdict of a Policy.
@@ -101,6 +103,81 @@ var pictureWords = regexp.MustCompile(`(?i)\b(?:pics?|pictures?|photos?|images?|
 // false positive only costs one line saying pictures are off.
 func WantsPicture(text string) bool { return pictureWords.MatchString(text) }
 
+// pictureAsk is a clause that asks her for a picture of herself: an asking
+// verb and a picture word, a picture of her, or a selfie. A question about
+// pictures (did, have, why ...) or a negation in the clause takes it back.
+var (
+	pictureAsk  = regexp.MustCompile(`(?i)\b(?:take|snap|shoot|send|show|make|give|post|share)\s+(?:me\s+|us\s+|us all\s+)?(?:a\s+|another\s+|one\s+|the\s+|some\s+)?(?:new\s+)?(?:pictures?|pics?|photos?|shots?)\b|\b(?:pictures?|pics?|photos?|selfies?)\s+of\s+(?:you|yourself)\b|\bselfies?\b`)
+	askQuestion = regexp.MustCompile(`(?i)^(?:did|do|does|have|has|had|was|were|are|is|why|when|what|who|how|where)\b`)
+	askNegation = regexp.MustCompile(`(?i)\b(?:don'?t|do not|never|not|no more|stop|without|won'?t|will not)\b`)
+	clauseSplit = regexp.MustCompile(`[^.!?\n]+`)
+)
+
+// AsksPicture reports whether a message asks her for a picture of herself.
+// Such a wish, answered with talk alone, is ordered by the harness.
+func AsksPicture(text string) bool {
+	for _, clause := range clauseSplit.FindAllString(text, -1) {
+		clause = strings.TrimSpace(clause)
+		if pictureAsk.MatchString(clause) && !askQuestion.MatchString(clause) && !askNegation.MatchString(clause) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	askPrefix = regexp.MustCompile(`(?i)^\s*[a-z0-9_]{2,32}\s*[,:-]\s*`)                               // a leading mention of her
+	askTail   = regexp.MustCompile(`(?i)^(?:\s*(?:of\s+(?:yourself|you|urself)|please|pls)\b[\s,]*)+`) // what is left of the asking
+)
+
+// fallbackInput is take_a_picture for a wish the model answered with talk
+// alone: his words as the wish, her line as the acknowledgement.
+func fallbackInput(ask, answer string) string {
+	in, err := json.Marshal(struct {
+		Wish string `json:"wish"`
+		Say  string `json:"say"`
+	}{wishOf(ask), herSay(answer)})
+	if err != nil {
+		// unreachable for two strings
+		return `{"wish":"a picture of you","say":""}`
+	}
+	return string(in)
+}
+
+// wishOf is what he asked for, without the asking: "take a picture of
+// yourself on a rooftop" is "on a rooftop".
+func wishOf(text string) string {
+	for _, clause := range clauseSplit.FindAllString(text, -1) {
+		clause = strings.TrimSpace(askPrefix.ReplaceAllString(strings.TrimSpace(clause), ""))
+		span := pictureAsk.FindStringIndex(clause)
+		if span == nil || askQuestion.MatchString(clause) || askNegation.MatchString(clause) {
+			continue
+		}
+		wish := strings.Trim(strings.TrimSpace(askTail.ReplaceAllString(clause[span[1]:], "")), " ,;:!?")
+		if wish == "" {
+			return "surprise me: your pick of place and mood"
+		}
+		return wish
+	}
+	return text
+}
+
+// notHerLine marks an answer that is a malformed tool call rather than a line
+// of hers: a tool name, a bracket at its start, a field of the call.
+var notHerLine = regexp.MustCompile(`(?i)take_a_picture|look_at_image|restyle_image|^\s*[<{]|\[say\b|\bwish\b|"say"`)
+
+// herSay is the model's line for the acknowledgement of a picture the harness
+// orders: her answer, when it is one short line that does not talk about a
+// picture, the booth or the tool; then the tool's own line is sent instead.
+func herSay(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	line = strings.TrimSpace(line)
+	if len(line) > 200 || pictureWords.MatchString(line) || strings.Contains(strings.ToLower(line), "booth") || notHerLine.MatchString(line) {
+		return ""
+	}
+	return line
+}
+
 // TurnState says what the tools of one turn did.
 type TurnState struct {
 	Posted bool // the harness posted a tool's result itself; the model's text is not sent
@@ -116,10 +193,14 @@ type Toolkit interface {
 	Call(ctx context.Context, msg Request, name, input string) (state *TurnState, res fantasy.ToolResponse, err error)
 }
 
-// textualCall is a tool call the model wrote as text: the tool's name, a
-// colon and a JSON object, and nothing else. Some OpenAI-compatible models
-// do this in place of a structured call; seen in the pipeline.
-var textualCall = regexp.MustCompile(`(?s)^\s*(take_a_picture|look_at_image|restyle_image)\s*:\s*(\{.*\})\s*$`)
+// textualCall is a tool call the model wrote as text: the tool's name, then
+// a colon, a bracket, a tag or a line break, and a flat JSON object. Some
+// OpenAI-compatible models do this in place of a structured call; the forms
+// were all seen against the live model.
+var textualCall = regexp.MustCompile(`(?s)(take_a_picture|look_at_image|restyle_image)\s*(?::|\(|>|<|\s)?\s*(\{[^{}]*\})`)
+
+// toolNames are the image tools a call written as text can name.
+var toolNames = []string{"take_a_picture", "look_at_image", "restyle_image"}
 
 // TextCall is a tool call the model wrote as text: the tool's name and
 // its JSON input.
@@ -128,14 +209,29 @@ type TextCall struct {
 	Input string
 }
 
-// TextualCall reports a tool call the model wrote as text, when the answer
-// is only that; any other answer reports false.
+// TextualCall reports a tool call the model wrote as text, anywhere in the
+// answer: the tool's name and its JSON object, or a JSON object that names
+// its tool. Any other answer reports false.
 func TextualCall(text string) (TextCall, bool) {
-	m := textualCall.FindStringSubmatch(text)
-	if m == nil {
+	if m := textualCall.FindStringSubmatch(text); m != nil {
+		return TextCall{Name: m[1], Input: m[2]}, true
+	}
+	// {"tool": "take_a_picture", "wish": ...}: the object is the input, without the name
+	object := map[string]json.RawMessage{}
+	if json.Unmarshal([]byte(strings.TrimSpace(text)), &object) != nil {
 		return TextCall{}, false
 	}
-	return TextCall{Name: m[1], Input: m[2]}, true
+	for _, key := range []string{"tool", "name"} {
+		var name string
+		if json.Unmarshal(object[key], &name) != nil || !slices.Contains(toolNames, name) {
+			continue
+		}
+		delete(object, key)
+		if in, err := json.Marshal(object); err == nil {
+			return TextCall{Name: name, Input: string(in)}, true
+		}
+	}
+	return TextCall{}, false
 }
 
 // Budget moves the deadline of a turn when long work starts. The router
@@ -286,6 +382,13 @@ func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
 	}
 	// the model wrote the call as text: the harness runs it just the same
 	call, ok := TextualCall(out.text)
+	if !ok && AsksPicture(msg.Text) {
+		// a wish for a picture, answered with talk alone: the harness orders
+		// the picture itself, with his words as the wish and her line as the
+		// acknowledgement
+		e.log(msg, "picture_fallback", "a wish for a picture was answered with talk alone; the harness runs take_a_picture")
+		call, ok = TextCall{Name: "take_a_picture", Input: fallbackInput(msg.Text, out.text)}, true
+	}
 	if !ok {
 		return out, nil
 	}
