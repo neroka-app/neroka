@@ -404,12 +404,12 @@ func TestEngineWindowPrompt(t *testing.T) {
 		t.Fatalf("reply: %+v", reply)
 	}
 	c := gen.completions[0]
-	if len(c.Messages) != 2 || !strings.Contains(c.System, agent.ToolNote) {
+	if len(c.Messages) != 2 || !strings.Contains(c.System, "earliest message you can see has id 1.") {
 		t.Fatalf("prompt: %d messages, system %q", len(c.Messages), c.System)
 	}
 	first, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[0].Content[0])
 	last, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[1].Content[0])
-	if first.Text != "ann wrote [message 1]:\nearlier" || last.Text != msg("the trigger").Input() {
+	if first.Text != "ann wrote:\nearlier" || last.Text != msg("the trigger").Input() {
 		t.Errorf("window %q, trigger %q", first.Text, last.Text)
 	}
 	if c.Tool == nil {
@@ -532,7 +532,7 @@ func TestEngineWindowHasHerOwnMessagesAsAssistantTurns(t *testing.T) {
 	if len(msgs) != 3 || msgs[1].Role != fantasy.MessageRoleAssistant {
 		t.Fatalf("prompt: %+v", msgs)
 	}
-	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); text.Text != "[message 2] hi you" {
+	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); text.Text != "hi you" {
 		t.Errorf("assistant turn: %q", text.Text)
 	}
 }
@@ -640,4 +640,34 @@ func TestEveryRequestStartsWithTheSystemPrompt(t *testing.T) {
 		}
 		assertStartsWithSystem(t, fake, system)
 	})
+}
+
+// A decoding breakdown is regenerated once; if it breaks again only the text
+// before the run goes out.
+type breakGenerator struct{ calls int }
+
+func (*breakGenerator) Generate(context.Context, string, string) (string, error) { return "", nil }
+
+func (b *breakGenerator) Complete(_ context.Context, _ agent.Completion) (agent.Outcome, error) {
+	b.calls++
+	if b.calls == 1 {
+		return agent.Outcome{Text: "first try " + strings.Repeat("🖤]", 40)}, nil
+	}
+	return agent.Outcome{Text: "second try" + strings.Repeat("x", 50) + " tail"}, nil
+}
+
+func TestEngineDegenerateAnswer(t *testing.T) {
+	gen := &breakGenerator{}
+	reply := quietEngine(gen).Reply(context.Background(), msg("hi"))
+	if gen.calls != 2 {
+		t.Fatalf("calls %d, want a regeneration", gen.calls)
+	}
+	if len(reply.Messages) != 1 || reply.Messages[0] != "second try" {
+		t.Errorf("messages: %q", reply.Messages)
+	}
+	for _, m := range reply.Messages {
+		if strings.Contains(m, "🖤]") || strings.Contains(m, "xxxx") {
+			t.Errorf("degenerate run reached the channel: %q", m)
+		}
+	}
 }

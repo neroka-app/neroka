@@ -113,7 +113,12 @@ const DefaultWindowTimeout = 4 * time.Second
 
 // ToolNote is appended to the system prompt when the channel tool exists.
 // It is static: nothing volatile goes into the system prompt.
-const ToolNote = "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said, and every turn starts with the marker [message <id>]. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). When someone refers to something said earlier than the earliest turn you can see, call read_earlier_messages with that earliest turn's message id as before; never call it for small talk."
+// toolNote is appended to the system prompt when the window is on. The
+// earliest id changes only when the anchor moves, which is exactly when the
+// prefix changes anyway, so the cached prefix stays stable between turns.
+func ToolNote(earliest snowflake.ID) string {
+	return "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). The earliest message you can see has id " + earliest.String() + ". When someone refers to something said earlier than that, call read_earlier_messages with before set to that id; never call it for small talk."
+}
 
 // HangulReminder is appended to the system prompt for the one regeneration.
 const HangulReminder = "The previous answer contained Korean. Write in English only; \"oppa\" is the only Korean word you use."
@@ -172,15 +177,29 @@ func (e *Engine) complete(ctx context.Context, msg Request) (string, Stats, erro
 		c = Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
 	}
 	answer, err := e.run(ctx, c, msg.Input(), &stats)
-	if err == nil && HasHangul(answer.Text) {
+	if err != nil {
+		return "", stats, err
+	}
+	if HasHangul(answer.Text) {
 		c.System += "\n\n" + HangulReminder
-		answer, err = e.run(ctx, c, msg.Input(), &stats)
-		if err == nil && HasHangul(answer.Text) {
+		if answer, err = e.run(ctx, c, msg.Input(), &stats); err != nil {
+			return "", stats, err
+		}
+		if HasHangul(answer.Text) {
 			e.log(msg, "hangul_persisted", "answer still contains Hangul after one regeneration; sending it anyway")
 		}
 	}
-	if err != nil {
-		return "", stats, err
+	if _, broken := Broken(answer.Text); broken {
+		// a decoding breakdown: one regeneration, then only the text before
+		// the run
+		e.log(msg, "broken_answer", "degenerate output; regenerating once")
+		if answer, err = e.run(ctx, c, msg.Input(), &stats); err != nil {
+			return "", stats, err
+		}
+		if before, still := Broken(answer.Text); still {
+			e.log(msg, "broken_answer", "still degenerate after one regeneration; sending the text before the run")
+			answer.Text = before
+		}
 	}
 	return answer.Text, stats, nil
 }
@@ -227,7 +246,7 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	w := e.Builder.Build(msg.ChannelID, before)
 	stats.WindowMessages, stats.WindowChars = w.Messages, w.Chars
 	c.Messages = append(w.Prompt(), fantasy.NewUserMessage(msg.Input()))
-	c.System += "\n\n" + ToolNote
+	c.System += "\n\n" + ToolNote(w.Oldest)
 	c.Tool = window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log)
 	return c, nil
 }

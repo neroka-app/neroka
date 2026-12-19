@@ -169,18 +169,18 @@ func render(msgs []Message) rendered {
 		if n > 0 && w.turns[n-1].Self == m.Self && (!m.Self && w.turns[n-1].author == m.AuthorID || m.Self) {
 			if m.Self {
 				// her own consecutive messages were separate bubbles: a blank
-				// line and the id keep them in the form she wrote them
-				w.turns[n-1].Text += "\n\n" + tagMessage(m.ID, body)
-				w.Chars += len(body) + len(m.ID.String()) + tagLen + 2
+				// line keeps them in the form she wrote them
+				w.turns[n-1].Text += "\n\n" + body
+				w.Chars += len(body) + 3
 				continue
 			}
 			w.turns[n-1].Text += "\n" + body
 			w.Chars += len(body) + 1
 			continue
 		}
-		next := Turn{Self: m.Self, Text: tagMessage(m.ID, body)}
+		next := Turn{Self: m.Self, Text: body}
 		if !m.Self {
-			next.Text = m.Author + " wrote [message " + m.ID.String() + "]:\n" + body
+			next.Text = m.Author + " wrote:\n" + body
 		}
 		w.turns = append(w.turns, turn{Turn: next, author: m.AuthorID, id: m.ID})
 		w.Chars += len(next.Text)
@@ -189,12 +189,12 @@ func render(msgs []Message) rendered {
 }
 
 // ReadInput is the parameter set of the channel tool. There is no channel
-// parameter on purpose: she can only read the channel she is in. Every turn
-// of the conversation carries the id of its first message as
-// "[message <id>]", so she can name where her view ends.
+// parameter on purpose: she can only read the channel she is in. The system
+// prompt names the id of the earliest message she can see, so she can name
+// where her view ends.
 type ReadInput struct {
-	Before string `description:"the message id in the [message <id>] marker of the earliest turn you can see" json:"before"`
-	Limit  int    `description:"how many earlier messages to read, at most 50"                                json:"limit,omitempty"`
+	Before string `description:"the id of the earliest message you can see, given in the system prompt" json:"before"`
+	Limit  int    `description:"how many earlier messages to read, at most 50"                          json:"limit,omitempty"`
 }
 
 // ToolState counts the lookups of one turn.
@@ -207,7 +207,7 @@ type ToolState struct {
 // current channel, in the same format as the window.
 func NewTool(store Store, channelID snowflake.ID, state *ToolState, log *slog.Logger) fantasy.AgentTool {
 	return fantasy.NewAgentTool(ToolName,
-		"Read earlier messages of this Discord channel, older than the message id you pass as before (the [message <id>] marker of the earliest turn you can see). Use it when someone refers to something said earlier that you cannot see; never for small talk.",
+		"Read earlier messages of this Discord channel, older than the message id you pass as before. Use it when someone refers to something said earlier than the earliest message you can see; never for small talk.",
 		func(ctx context.Context, in ReadInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if state.Calls >= ToolMaxCalls {
 				return fantasy.NewTextResponse("that is all you can look up this turn; answer from what you have"), nil
@@ -244,14 +244,6 @@ func NewTool(store Store, channelID snowflake.ID, state *ToolState, log *slog.Lo
 			}
 			return fantasy.NewTextResponse(strings.TrimRight(b.String(), "\n")), nil
 		})
-}
-
-// tagMessage marks a message with its id, the handle the channel tool takes
-// as "before". tagLen is the length of the marker without the id.
-const tagLen = len("[message ] ")
-
-func tagMessage(id snowflake.ID, body string) string {
-	return "[message " + id.String() + "] " + body
 }
 
 // turn carries the fields render needs while merging, and rendered is its

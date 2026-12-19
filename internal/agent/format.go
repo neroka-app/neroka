@@ -3,6 +3,7 @@ package agent
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Discord limits and the owner's message rules.
@@ -111,4 +112,64 @@ func stripMarks(text string, re *regexp.Regexp) string {
 
 func isWord(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+}
+
+const (
+	// maxRun is the number of consecutive repetitions of a two-character
+	// pattern that marks a message as broken.
+	maxRun = 8
+	// minShareLength is the length from which one character making up a
+	// tenth of the message counts; short answers are left alone.
+	minShareLength = 40
+)
+
+// Broken reports whether a message is a decoding breakdown and returns the
+// text before the run, for the case where a second attempt breaks too: a
+// two-character pattern repeated more than maxRun times in a row, or, in a
+// message longer than minShareLength, one symbol or emoji making up more
+// than a tenth of it.
+func Broken(text string) (string, bool) {
+	runes := []rune(text)
+	if cut := twoCharRunAt(runes); cut >= 0 {
+		return strings.TrimRight(string(runes[:cut]), " \n"), true
+	}
+	if len(runes) <= minShareLength {
+		return "", false
+	}
+	counts := make(map[rune]int, 16)
+	for _, r := range runes {
+		counts[r]++
+	}
+	for r, n := range counts {
+		// letters and digits are words; a symbol or emoji making up a tenth
+		// of a long message is a breakdown
+		if n*10 <= len(runes) || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
+			continue
+		}
+		for i := range runes {
+			if i+4 <= len(runes) && runes[i] == r && runes[i+1] == r && runes[i+2] == r && runes[i+3] == r {
+				return strings.TrimRight(string(runes[:i]), " \n"), true
+			}
+		}
+		return strings.TrimSpace(text), true
+	}
+	return "", false
+}
+
+// twoCharRunAt returns the index where a two-character pattern starts to
+// repeat more than maxRun times, or -1.
+func twoCharRunAt(runes []rune) int {
+	for i := 0; i+2*maxRun+2 <= len(runes); i++ {
+		j := i
+		for j+3 < len(runes) && runes[j+2] == runes[i] && runes[j+3] == runes[i+1] {
+			j += 2
+		}
+		if (j-i)/2 >= maxRun {
+			return i
+		}
+		if j > i {
+			i = j
+		}
+	}
+	return -1
 }

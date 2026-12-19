@@ -63,7 +63,7 @@ func TestBuildMergesTurnsAndLeavesOtherBotsOut(t *testing.T) {
 		{ID: 15, AuthorID: benID, Author: "ben", Content: "", Attachments: []string{"[attachment: cat.png]"}},
 	}
 	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(9, msgs)
-	want := "ann wrote [message 10]: / hey / you there | [neroka] [message 13] hi ann /  / [message 14] ♥ | ben wrote [message 15]: / [attachment: cat.png] | "
+	want := "ann wrote: / hey / you there | [neroka] hi ann /  / ♥ | ben wrote: / [attachment: cat.png] | "
 	if got := renderText(w); got != want {
 		t.Errorf("turns:\n got %q\nwant %q", got, want)
 	}
@@ -134,7 +134,7 @@ func TestBuildDropsOldestTurnsOverTheCharacterCap(t *testing.T) {
 	b := window.New(window.Config{Messages: 40, MaxChars: 60})
 	long := strings.Repeat("x", 50)
 	w := b.Build(1, []window.Message{msg(1, annID, "ann", long), msg(2, benID, "ben", long), msg(3, selfID, "neroka", "ok")})
-	if w.Chars > 60 || len(w.Turns) != 1 || w.Turns[0].Text != "[message 3] ok" || w.Oldest != 3 {
+	if w.Chars > 60 || len(w.Turns) != 1 || w.Turns[0].Text != "ok" || w.Oldest != 3 {
 		t.Errorf("cap: %d chars, %d turns, oldest %d", w.Chars, len(w.Turns), w.Oldest)
 	}
 	if w = window.New(window.Config{Messages: 0, MaxChars: 60}).Build(1, history(3)); w.Messages != 0 || len(w.Turns) != 0 {
@@ -256,7 +256,7 @@ func TestHerOwnBotFlaggedMessagesStayInTheWindow(t *testing.T) {
 		msg(12, annID, "ann", "good"),
 	}
 	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(1, msgs)
-	if got := renderText(w); got != "ann wrote [message 10]: / hey | [neroka] [message 11] hi you | ann wrote [message 12]: / good | " {
+	if got := renderText(w); got != "ann wrote: / hey | [neroka] hi you | ann wrote: / good | " {
 		t.Errorf("turns: %q", got)
 	}
 }

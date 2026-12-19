@@ -61,7 +61,7 @@ func main() {
 	b := agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
 	w := b.Build(1, store.msgs)
 	base := agent.Completion{
-		System:   strings.Repeat("You are Neroka. ", 40) + "\n\n" + agent.ToolNote,
+		System:   strings.Repeat("You are Neroka. ", 40) + "\n\n" + agent.ToolNote(w.Oldest),
 		Messages: append(w.Prompt(), fantasy.NewUserMessage("ann wrote:\nwhat did we say about dinner")),
 		Tool:     window.NewTool(store, 1, &window.ToolState{}, slog.New(slog.DiscardHandler)),
 	}

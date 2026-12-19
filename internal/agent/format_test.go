@@ -65,3 +65,18 @@ func TestFormatSplitsLongReplyWithinThreeMessagesWhenPossible(t *testing.T) {
 		t.Errorf("got %d messages, want 3: %q", len(messages), messages)
 	}
 }
+
+func TestBroken(t *testing.T) {
+	long := "i hear you, oppa. that sounds like a heavy day and i am here " + strings.Repeat("🖤]", 150) + " i'm not going to invent a memory for us just to make tonight easier"
+	if before, broken := agent.Broken(long); !broken || before != "i hear you, oppa. that sounds like a heavy day and i am here" {
+		t.Errorf("two-character run: %v %q", broken, before)
+	}
+	if before, broken := agent.Broken("sure " + strings.Repeat("a", 60)); !broken || before != "sure" {
+		t.Errorf("one character run: %v %q", broken, before)
+	}
+	for _, fine := range []string{"hey you ♥", "nope, not today oppa", strings.Repeat("word ", 80), "🖤"} {
+		if _, broken := agent.Broken(fine); broken {
+			t.Errorf("%q is not broken", fine)
+		}
+	}
+}
