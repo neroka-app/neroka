@@ -38,6 +38,8 @@ jobs:
         with:
           node-version: "22"
       - name: report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: npx --yes actions-up@2.1.0 --json --min-age 3 --style sha > report.json
       - name: summary
         run: |
@@ -51,6 +53,8 @@ jobs:
             exit 1
           }
       - name: update pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: npx --yes actions-up@2.1.0 --yes --min-age 3 --style sha
       - name: changed?
         id: changes
