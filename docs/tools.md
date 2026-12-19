@@ -490,3 +490,18 @@ line.
   that names a partner through crude anatomy alone is not caught by it.
 - The four reference JPEGs are the owner's "for now"; the lock pins them
   until a proper reference pipeline replaces them.
+- Identity stability of pictures: on 19 December the provider's pictures
+  failed the check against her face with another hair colour in three
+  pipeline runs and on the server, after one picture passed. The
+  experiment (baseline, `--extra-refs body_front`, `--state-identity`,
+  both; ten wishes each) and its outcome: to be filled in by the owner.
+- Picture latency is in minutes: 2 to 13 for a wish on Seedream 5.0 Pro,
+  plan, image and check together; two images at most per wish since the
+  cap.
+- The thinking switch for the main loop: the chat model's reasoning effort
+  is not configurable; a switch would let a slow turn be made fast.
+- Log gaps: a normal turn is logged at `WARN` (its `turn_detail` line), and
+  there is no marker for a slow turn beyond reading `latency`.
+- The Docker Hub token has no delete rights since about 16:00 UTC on 19
+  December: pruning test tags answers 401 and is a warning now.
+- The disgo dependency is pinned to an unreleased commit.
