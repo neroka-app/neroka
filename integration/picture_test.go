@@ -45,7 +45,9 @@ func TestPictureFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	ack, ackLatency := firstReply(ctx, t, c, probeID, 30*time.Second)
+	// the first model call of the flow decides the acknowledgement; the
+	// provider takes anything from a few seconds to half a minute
+	ack, ackLatency := firstReply(ctx, t, c, probeID, 90*time.Second)
 	t.Logf("acknowledgement after %s: %q", ackLatency, oneLine(ack.Content))
 	if !lower(ack.Content) {
 		t.Errorf("the acknowledgement is not lower case: %q", ack.Content)
@@ -70,7 +72,7 @@ func TestPictureFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second probe: %v", err)
 	}
-	again, _ := firstReply(ctx, t, c, secondID, 60*time.Second)
+	again, _ := firstReply(ctx, t, c, secondID, 90*time.Second)
 	t.Logf("the same wish again, after a moment: %q", oneLine(again.Content))
 	time.Sleep(10 * time.Second)
 	all, err := readChannel(ctx, c, mustID(secondID))
