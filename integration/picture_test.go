@@ -30,7 +30,9 @@ func TestPictureFlow(t *testing.T) {
 	// The flow runs in a fresh channel of its own, with a webhook of its own:
 	// no history of earlier attempts, and no other instance answering there.
 	c := newClientIn(t, os.Getenv("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID"), os.Getenv("NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL"))
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	// a picture with two regenerations took nine minutes on the provider in
+	// the pipeline
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Minute)
 	defer cancel()
 
 	// The first wish: the acknowledgement within seconds, then the picture
@@ -46,7 +48,7 @@ func TestPictureFlow(t *testing.T) {
 	if !lower(ack.Content) {
 		t.Errorf("the acknowledgement is not lower case: %q", ack.Content)
 	}
-	wait, wantPicture := 9*time.Minute, true
+	wait, wantPicture := 13*time.Minute, true
 	if mode != "real" {
 		wait, wantPicture = 60*time.Second, false
 	}

@@ -56,7 +56,7 @@ jobs:
   integration:
     name: integration
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -180,7 +180,7 @@ jobs:
           NEROKA_INTEGRATION_CONTEXT_CHANNEL_ID: ${{ steps.infra.outputs.context_channel }}
           NEROKA_INTEGRATION_CONTEXT_WEBHOOK_URL: ${{ steps.infra.outputs.context_webhook }}
         run: |
-          go test -tags=integration -v -count=1 -timeout 20m ./integration/...
+          go test -tags=integration -v -count=1 -timeout 30m ./integration/...
       - name: image tool costs
         if: always() && steps.secrets.outputs.skip != 'true'
         run: docker logs neroka 2>&1 | grep '"msg":"image tool"' || echo "no image tool call in this run"
