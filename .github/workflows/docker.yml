@@ -28,6 +28,12 @@ on:
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:
+    inputs:
+      ten:
+        type: boolean
+        description: also run the ten-wish acceptance of the picture flow (ten real pictures)
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -124,6 +130,7 @@ jobs:
       # one real picture per pipeline run, on pushes to main only; a pull
       # request runs the dry path up to the provider call
       picture: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      ten: ${{ github.event_name == 'workflow_dispatch' && inputs.ten }}
     secrets:
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}

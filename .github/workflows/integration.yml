@@ -27,6 +27,11 @@ on:
         description: true orders one real picture (pushes to main); false runs the dry path at a zero cap
         required: false
         default: false
+      ten:
+        type: boolean
+        description: true also runs the ten-wish acceptance, ten real pictures
+        required: false
+        default: false
     secrets:
       DISCORD_BOT_TOKEN:
         required: true
@@ -51,6 +56,7 @@ env:
   IMAGE: ${{ inputs.image }}
   TEST_GUILD: "1583232406943564019"
   PICTURE: ${{ inputs.picture }}
+  TEN: ${{ inputs.ten }}
 
 jobs:
   integration:
@@ -105,6 +111,17 @@ jobs:
           # own: no earlier exchange in their way
           context="$(api -X POST -d "{\"name\":\"ci-$GITHUB_RUN_ID\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
           context_webhook="$(api -X POST -d "$body" "$API/channels/$context/webhooks")"
+          # the ten-wish acceptance: a channel and a webhook per wish
+          wish_channels="", wish_webhooks=""
+          if [ "$TEN" = "true" ]; then
+            for i in $(seq 1 10); do
+              one="$(api -X POST -d "{\"name\":\"ci-wish-$GITHUB_RUN_ID-$i\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+              hook="$(api -X POST -d "$body" "$API/channels/$one/webhooks" | jq -r .url)"
+              echo "::add-mask::$hook"
+              wish_channels="$wish_channels${wish_channels:+,}$one"
+              wish_webhooks="$wish_webhooks${wish_webhooks:+,}$hook"
+            done
+          fi
           {
             echo "channel=$channel"
             echo "webhook_id=$(jq -r .id <<< "$webhook")"
@@ -114,6 +131,8 @@ jobs:
             echo "picture_webhook=$(jq -r .url <<< "$picture_webhook")"
             echo "context_channel=$context"
             echo "context_webhook=$(jq -r .url <<< "$context_webhook")"
+            echo "wish_channels=$wish_channels"
+            echo "wish_webhooks=$wish_webhooks"
             # ci-tests keeps its history; what comes after this is the run's
             echo "clean_after=$(api "$API/channels/$channel" | jq -r .last_message_id)"
           } >> "$GITHUB_OUTPUT"
@@ -145,7 +164,11 @@ jobs:
           # Without a picture allowed, the day's image spend is capped at
           # zero: the flow runs up to the provider call and stops there.
           cap_args=(-e NEROKA_IMAGE_DAILY_CAP_USD=0)
-          if [ "$PICTURE" = "true" ]; then cap_args=(); fi
+          if [ "$PICTURE" = "true" ] || [ "$TEN" = "true" ]; then cap_args=(); fi
+          channels="${{ steps.infra.outputs.channel }},${{ steps.infra.outputs.picture_channel }},${{ steps.infra.outputs.context_channel }}"
+          if [ -n "${{ steps.infra.outputs.wish_channels }}" ]; then
+            channels="$channels,${{ steps.infra.outputs.wish_channels }}"
+          fi
           docker run -d --name neroka -p 127.0.0.1:8080:8080 \
             --user "$(id -u):$(id -g)" -v "$PWD/ci-data:/data" \
             -e NEROKA_DISCORD_TOKEN="$DISCORD_BOT_TOKEN" \
@@ -153,7 +176,7 @@ jobs:
             -e NEROKA_NANOGPT_API_KEY="$NANOGPT_API_KEY" \
             "${cap_args[@]}" \
             -e NEROKA_GUILDS="$TEST_GUILD" \
-            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }},${{ steps.infra.outputs.picture_channel }},${{ steps.infra.outputs.context_channel }}" \
+            -e NEROKA_CHANNELS="$channels" \
             -e NEROKA_LOG_LEVEL=debug \
             -e NEROKA_CONTEXT_MESSAGES="${NEROKA_CI_CONTEXT_MESSAGES:-10}" \
             "$IMAGE"
@@ -179,6 +202,8 @@ jobs:
           NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL: ${{ steps.infra.outputs.picture_webhook }}
           NEROKA_INTEGRATION_CONTEXT_CHANNEL_ID: ${{ steps.infra.outputs.context_channel }}
           NEROKA_INTEGRATION_CONTEXT_WEBHOOK_URL: ${{ steps.infra.outputs.context_webhook }}
+          NEROKA_INTEGRATION_WISH_CHANNELS: ${{ steps.infra.outputs.wish_channels }}
+          NEROKA_INTEGRATION_WISH_WEBHOOKS: ${{ steps.infra.outputs.wish_webhooks }}
         run: |
           go test -tags=integration -v -count=1 -timeout 30m ./integration/...
       - name: image tool costs
@@ -204,7 +229,7 @@ jobs:
           API=https://discord.com/api/v10
           bot() { curl -sS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" "$@"; }
           api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
-          for channel in "${{ steps.infra.outputs.picture_channel }}" "${{ steps.infra.outputs.context_channel }}"; do
+          for channel in "${{ steps.infra.outputs.picture_channel }}" "${{ steps.infra.outputs.context_channel }}" $(tr ',' ' ' <<< "${{ steps.infra.outputs.wish_channels }}"); do
             test -n "$channel" || continue
             bot "$API/channels/$channel" || echo "::warning::could not delete channel $channel"
           done
