@@ -268,6 +268,18 @@ that run, polls the channel until the bot has answered (90 seconds) and deletes 
 in an `always` step. It needs only the repository secret `DISCORD_BOT_TOKEN`. By hand:
 `DISCORD_BOT_TOKEN=... infra/smoke/smoke.sh run`.
 
-## Not switched on yet
+## Changes reach `main` only through pull requests
 
-Branch protection and auto-merge come only once the service responds reliably.
+Since 19 December 2026 every change, the owner's included, goes through a pull request:
+
+- Branch `main` accepts only pull requests whose three required checks are green, exactly
+  as the pipeline reports them: `build`, `ci / ci`, `integration / integration`. They need
+  not be newer than `main` (no forced re-runs). No approving review is required; no account
+  is exempt; the history is linear; no force pushes; the branch cannot be deleted.
+- Open the pull request from a branch and switch on auto-merge with squash:
+  `gh pr merge <number> --auto --squash`. It merges itself when the three checks are
+  green, and the branch is deleted. The `main` pipeline then builds, tests again and
+  publishes the image; Watchtower deploys it within a minute.
+- To merge by hand: `gh pr merge <number> --squash` once the three checks are green; it
+  refuses while they are not. The merge button does the same.
+- The owner's account is subject to the same rule; a direct push to `main` is rejected.
