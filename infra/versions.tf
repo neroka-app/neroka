@@ -10,5 +10,9 @@ terraform {
       source  = "cloudflare/cloudflare"
       version = "5.30.0"
     }
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "4.7.0"
+    }
   }
 }

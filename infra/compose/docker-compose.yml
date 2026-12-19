@@ -1,7 +1,6 @@
 # Neroka stack: the application and Watchtower, which keeps the application image up to date.
-#
-# Not started yet. The next step deploys it through OpenTofu (Docker provider) with the
-# environment file compose/.env (git-ignored); see docs/ops.md.
+# Deployed and changed only through OpenTofu (infra/compose.tf), with the environment file
+# compose/.env (git-ignored); see docs/ops.md.
 name: neroka
 
 x-logging: &logging
