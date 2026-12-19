@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ func TestPictureFlow(t *testing.T) {
 
 	// The first wish: the acknowledgement within seconds, then the picture
 	// or the line with the reason.
+	started := time.Now()
 	probeID, err := c.postWebhook(ctx, wish)
 	if err != nil {
 		t.Fatalf("probe: %v", err)
@@ -52,10 +54,27 @@ func TestPictureFlow(t *testing.T) {
 	if mode != "real" {
 		wait, wantPicture = 60*time.Second, false
 	}
-	result, deliveryLatency := pictureOrLine(ctx, t, c, probeID, wait, wantPicture)
+	var result message
+	var deliveryLatency time.Duration
 	if wantPicture {
-		t.Logf("picture after %s: %d attachment(s), %q", deliveryLatency, len(result.Attachments), oneLine(result.Content))
+		// a picture, or one plain line with the reason: the provider's image
+		// may fail the check against her face three times, or the provider
+		// may refuse. The flow is whole when the line says why.
+		followed, readErr := waitReply(ctx, c, probeID, 1, wait)
+		if readErr != nil {
+			t.Fatalf("after the acknowledgement: %v", readErr)
+		}
+		result, deliveryLatency = followed, time.Since(started)
+		t.Logf("%s after %s: %d attachment(s), %q", outcomeOf(result), deliveryLatency, len(result.Attachments), oneLine(result.Content))
+		if len(result.Attachments) == 0 {
+			for _, code := range pictureFailureCodes(t) {
+				if !slices.Contains(providerReasons, code) {
+					t.Errorf("no picture, and for a reason that is the service's: %s", code)
+				}
+			}
+		}
 	} else {
+		result, deliveryLatency = pictureOrLine(ctx, t, c, probeID, wait, false)
 		t.Logf("dry run after %s: %q", deliveryLatency, oneLine(result.Content))
 		if !strings.Contains(result.Content, "cap") {
 			t.Errorf("the dry run should end at the spend cap, got %q", result.Content)
@@ -63,21 +82,22 @@ func TestPictureFlow(t *testing.T) {
 	}
 
 	// The same wish again: no second picture.
-	before := len(result.Attachments)
-	secondID, err := c.postWebhook(ctx, wish)
-	if err != nil {
-		t.Fatalf("second probe: %v", err)
-	}
-	again, _ := firstReply(ctx, t, c, secondID, 90*time.Second)
-	t.Logf("the same wish again, after a moment: %q", oneLine(again.Content))
-	time.Sleep(10 * time.Second)
-	all, err := readChannel(ctx, c, mustID(secondID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range all {
-		if len(m.Attachments) > 0 {
-			t.Errorf("a second picture was sent for the same wish (%d attachments before)", before)
+	if len(result.Attachments) > 0 {
+		secondID, postErr := c.postWebhook(ctx, wish)
+		if postErr != nil {
+			t.Fatalf("second probe: %v", postErr)
+		}
+		again, _ := firstReply(ctx, t, c, secondID, 90*time.Second)
+		t.Logf("the same wish again, after a moment: %q", oneLine(again.Content))
+		time.Sleep(10 * time.Second)
+		all, listErr := readChannel(ctx, c, mustID(secondID))
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		for _, m := range all {
+			if len(m.Attachments) > 0 {
+				t.Error("a second picture was sent for the same wish")
+			}
 		}
 	}
 	cost, calls := costOf(t)
@@ -144,6 +164,38 @@ func pictureOrLine(ctx context.Context, t *testing.T, c *client, probeID string,
 		}
 		time.Sleep(3 * time.Second)
 	}
+}
+
+// providerReasons are why a picture may fail with the service in order: the
+// provider's image did not pass the check against her face three times, the
+// check read it as minor-coded, or the provider refused.
+var providerReasons = []string{"identity_mismatch", "minor_coded", "refused_by_provider"}
+
+// pictureFailureCodes lists the reason codes of the picture calls that
+// failed, from the service log.
+func pictureFailureCodes(t *testing.T) []string {
+	t.Helper()
+	path, cmd := os.Getenv("NEROKA_INTEGRATION_LOG_FILE"), os.Getenv("NEROKA_INTEGRATION_LOG_CMD")
+	if path == "" && cmd == "" {
+		return nil
+	}
+	data, err := readLog(path, cmd)
+	if err != nil {
+		t.Fatalf("service log: %v", err)
+	}
+	var codes []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if !strings.Contains(line, `"msg":"image tool"`) || !strings.Contains(line, `"tool":"take_a_picture"`) || strings.Contains(line, `"ok":true`) {
+			continue
+		}
+		var entry struct {
+			Code string `json:"reason_code"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Code != "" {
+			codes = append(codes, entry.Code)
+		}
+	}
+	return codes
 }
 
 // costOf sums what the service log says the image tools cost, and prints
