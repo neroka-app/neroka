@@ -1,0 +1,49 @@
+# Neroka stack: the application and Watchtower, which keeps the application image up to date.
+#
+# Not started yet. The next turn adds the environment file (compose/.env, git-ignored) and
+# deploys the stack through OpenTofu (Docker provider); until then this file is only the
+# agreed shape of the stack. See docs/ops.md.
+name: neroka
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  neroka:
+    image: neroka/neroka:main
+    pull_policy: always
+    restart: unless-stopped
+    container_name: neroka
+    env_file:
+      - .env
+    volumes:
+      # Container path is matched to the application's configuration in the next turn.
+      - /opt/neroka/data:/data
+    labels:
+      # The only container Watchtower is allowed to update (see WATCHTOWER_LABEL_ENABLE below).
+      com.centurylinklabs.watchtower.enable: "true"
+    logging: *logging
+    healthcheck:
+      # Matched to the application's image in the next turn (endpoint, port, available tool).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  watchtower:
+    # nicholas-fedor/watchtower v1.25.1, pinned by digest (multi-arch index, amd64 among them).
+    image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
+    pull_policy: if_not_present
+    restart: unless-stopped
+    container_name: neroka-watchtower
+    environment:
+      WATCHTOWER_POLL_INTERVAL: "60" # seconds between registry checks
+      WATCHTOWER_LABEL_ENABLE: "true" # only containers labelled com.centurylinklabs.watchtower.enable=true
+      WATCHTOWER_CLEANUP: "true" # remove the replaced image: the system disk is only 10 GB
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    logging: *logging

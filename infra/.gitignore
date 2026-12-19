@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+plan.out
+crash.log
+crash.*.log
+
+# The stack's real environment file (secrets); compose/.env.example is the template
+compose/.env
