@@ -29,8 +29,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+      - name: report
+        run: npx --yes actions-up@2.1.0 --json --min-age 3 --style sha > report.json
       - name: update pins
-        run: npx --yes actions-up@2.1.0 --yes --min-age 3 --style sha --json > report.json
+        run: npx --yes actions-up@2.1.0 --yes --min-age 3 --style sha
       - name: changed?
         id: changes
         run: |
