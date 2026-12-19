@@ -76,11 +76,14 @@ type Responder interface {
 // Router applies the routing rules. It lives outside the gateway session, so
 // a reconnect does not change what it answers.
 type Router struct {
-	Guilds    map[snowflake.ID]struct{} // fail closed: only these guilds are served
-	Channels  map[snowflake.ID]struct{} // optional narrowing inside the guilds
-	Sender    Sender
-	Responder Responder
-	Log       *slog.Logger
+	// SlowReply and SlowPicture mark a turn line slow; zero means
+	// DefaultSlowReply and DefaultSlowPicture.
+	SlowReply, SlowPicture time.Duration
+	Guilds                 map[snowflake.ID]struct{} // fail closed: only these guilds are served
+	Channels               map[snowflake.ID]struct{} // optional narrowing inside the guilds
+	Sender                 Sender
+	Responder              Responder
+	Log                    *slog.Logger
 	// Inbox keeps the pictures she is sent; nil leaves them unread.
 	Inbox Receiver
 	// Fetch downloads attachments; nil uses the default client.
@@ -350,7 +353,21 @@ func (r *Router) typeOnce(ctx context.Context, channelID snowflake.ID) {
 	}
 }
 
+// Slow-turn marks: a first reply slower than this is flagged, and a picture
+// slower than that.
+const (
+	DefaultSlowReply   = 20 * time.Second
+	DefaultSlowPicture = 12 * time.Minute
+)
+
 func (r *Router) log(req agent.Request, start time.Time, outcome, reason string, stats agent.Stats, extra ...any) {
+	slowReply, slowPicture := r.SlowReply, r.SlowPicture
+	if slowReply == 0 {
+		slowReply = DefaultSlowReply
+	}
+	if slowPicture == 0 {
+		slowPicture = DefaultSlowPicture
+	}
 	attrs := []any{
 		slog.Int("window_messages", stats.WindowMessages),
 		slog.Int("window_chars", stats.WindowChars),
@@ -365,6 +382,14 @@ func (r *Router) log(req agent.Request, start time.Time, outcome, reason string,
 	if reason != "" {
 		attrs = append(attrs, slog.String("reason", reason))
 	}
+	// a slow turn is marked on its line: a first reply that took longer than
+	// slowReply, a picture longer than slowPicture (a picture is allowed to
+	// take minutes)
+	limit := slowReply
+	if outcome == agent.OutcomePicture {
+		limit = slowPicture
+	}
+	attrs = append(attrs, slog.Bool("slow", time.Since(start) > limit))
 	r.Log.Info("turn", append(attrs, extra...)...)
 }
 

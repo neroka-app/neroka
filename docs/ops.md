@@ -204,6 +204,8 @@ One line per turn, written when the answer has been sent:
   refused and sent the line with the reason) or `failure` (the tool failed and sent the
   line with the reason).
 - `latency` is in nanoseconds: 3482566433 is 3.5 s from the message to the first reply sent.
+- `slow` is `true` when the reply took longer than 20 seconds, or a picture longer than 12
+  minutes (a picture is allowed its minutes); `false` on every other turn.
 - `window_messages` and `window_chars` are the conversation window the model was given;
   `tool_calls` how many calls the model made; a turn that used a tool has at least 1,
   the call that ended the turn included; `cached_prompt_tokens` the prompt tokens the
@@ -212,15 +214,18 @@ One line per turn, written when the answer has been sent:
 - `reply_message_id` is the first message she sent; a turn of several lines logs one line
   per message sent, all with the same `message_id`.
 
-Its shadow, logged for every turn at `WARN` whatever the outcome:
+Its shadow, one line per turn: `INFO` for a normal answer, `WARN` when there is a reason,
+so a count of `WARN` lines is a count of turns that need a look:
 
-    {"time":"…T14:25:45.265384314Z","level":"WARN","msg":"turn_detail","channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","reason":""}
+    {"time":"…T14:25:45.265384314Z","level":"INFO","msg":"turn_detail","channel_id":"1583798232121872484","message_id":"1583852834783371305","author":"neroka-probe","outcome":"reply","reason":""}
 
 `reason` is empty on a normal answer and otherwise the detail of the outcome: the policy
 hook's reason, the window error, `textual_tool_call` and the tool's name (the model wrote
 the call as text and the harness ran it), `picture_fallback` (the model answered a wish for
 a picture with talk alone and the harness ordered the picture),
-`tool call rendered as text was withheld`, `hangul_persisted`, `broken_answer`.
+`tool call rendered as text was withheld`, `hangul_persisted`, `broken_answer` (a garbled
+answer; two such lines when both attempts were garbled, each naming its reason, and the turn
+line's own `reason` says that a fixed line was sent instead).
 
 Tool lines: `INFO "tool read"` (a lookup of earlier messages: `channel_id`, `before`,
 `limit`, `count`) and one `INFO "image tool"` per image tool call (`tool`, `channel_id`,
@@ -229,8 +234,13 @@ ids of its image calls, a lookup adds `request_id`; a failure adds `reason`, the
 words, and `provider_request_id`). The cost is also in the ledger,
 `/opt/neroka/data/ledger/<UTC day>.json`.
 
+`tool read failed` (`WARN`) is a lookup of earlier messages that Discord refused: it
+carries `channel_id`, `before`, `reason` (Discord's words) and `request_id` (the id Discord
+gives the request, `Cf-Ray` when there is no request id), like the failure lines of the
+image tools.
+
 Send failures, all `WARN` with an `err` field: `acknowledgement not sent`,
-`result not sent` (a picture or a reason line, after three tries), `tool read failed`,
+`result not sent` (a picture or a reason line, after three tries),
 `inbound picture not kept`. `ERROR` has two sources: the health endpoint (`health: write
 response`) and `tool call rendered as text was withheld`, a bug in what the model wrote
 that never reached the channel (the text is in `text`); anything else that goes wrong is a
@@ -253,8 +263,8 @@ and its `turn_detail` twin with an empty `reason`; and nothing above `WARN`. Sev
 - `image tool` with `ok: false`: `reason_code` names the cause (`refused_by_provider`,
   `timeout`, `rate_limit…`, `spend_cap`, `policy`, `gate_failed`, `assets_changed`, …).
   With `ok: true` the cost is in `cost_usd`; a missing cost is a failed check.
-- A slow turn: `latency` over a minute on a `turn` line, or `latency_ms` over 240000 on a
-  tool line (the deadline).
+- A slow turn: `slow: true` on a `turn` line (over 20 seconds to the reply, over 12 minutes
+  for a picture), or `latency_ms` over 240000 on a tool line (the deadline).
 - A window that will not fit: `window_chars` growing towards its limit, `tool_calls` above
   zero on many turns in a row (she reads back a lot).
 - `cached_prompt_tokens` at 0 for hours: the cache is not being hit; costs more, answers

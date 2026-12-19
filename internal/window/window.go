@@ -5,10 +5,12 @@ package window
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 )
 
@@ -224,7 +226,8 @@ func NewTool(store Store, channelID snowflake.ID, state *ToolState, log *slog.Lo
 			limit = min(limit, ToolMaxLimit)
 			msgs, err := store.Before(ctx, channelID, before, limit)
 			if err != nil {
-				log.Warn("tool read failed", "channel_id", channelID.String(), "before", before.String(), "err", err.Error())
+				log.Warn("tool read failed", "channel_id", channelID.String(), "before", before.String(),
+					"reason", err.Error(), "request_id", requestID(err))
 				return fantasy.NewTextErrorResponse("could not read earlier messages"), err
 			}
 			state.Calls++
@@ -258,4 +261,17 @@ type rendered struct {
 	turns    []turn
 	Messages int
 	Chars    int
+}
+
+// requestID is Discord's id of a failed request, when the error carries the
+// response: the header an operator quotes in a report or a search.
+func requestID(err error) string {
+	var rerr *rest.Error
+	if !errors.As(err, &rerr) || rerr.Response == nil {
+		return ""
+	}
+	if id := rerr.Response.Header.Get("X-Request-Id"); id != "" {
+		return id
+	}
+	return rerr.Response.Header.Get("Cf-Ray")
 }

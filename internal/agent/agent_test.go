@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -790,4 +791,27 @@ func roles(msgs []fantasy.Message) string {
 		b.WriteByte(' ')
 	}
 	return b.String()
+}
+
+// The shadow of a normal turn is INFO; WARN is reserved for turns with a
+// reason, so a count of WARN lines means something.
+func TestTurnDetailIsInfoWithoutAReason(t *testing.T) {
+	var buf bytes.Buffer
+	e := &agent.Engine{System: "seed", Generator: genFunc(func(context.Context, string, string) (string, error) { return "hi", nil }), Log: slog.New(slog.NewJSONHandler(&buf, nil))}
+	e.Reply(context.Background(), msg("hey"))
+	e.Policy = denyAll{}
+	e.Reply(context.Background(), msg("anything"))
+	var levels []string
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line: %q", line)
+		}
+		if entry["msg"] == "turn_detail" {
+			levels = append(levels, fmt.Sprint(entry["level"], " ", entry["reason"]))
+		}
+	}
+	if len(levels) != 2 || levels[0] != "INFO " || !strings.HasPrefix(levels[1], "WARN denied") {
+		t.Errorf("turn_detail lines: %q", levels)
+	}
 }
