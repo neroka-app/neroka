@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -642,32 +644,150 @@ func TestEveryRequestStartsWithTheSystemPrompt(t *testing.T) {
 	})
 }
 
-// A decoding breakdown is regenerated once; if it breaks again only the text
-// before the run goes out.
-type breakGenerator struct{ calls int }
+// A garbled answer is regenerated once; when the second attempt is garbled
+// too, one fixed line in her voice goes out, never the garbled text, and
+// both attempts are logged at WARN with their reasons.
+type garbleGenerator struct{ calls int }
 
-func (*breakGenerator) Generate(context.Context, string, string) (string, error) { return "", nil }
+func (*garbleGenerator) Generate(context.Context, string, string) (string, error) { return "", nil }
 
-func (b *breakGenerator) Complete(_ context.Context, _ agent.Completion) (agent.Outcome, error) {
-	b.calls++
-	if b.calls == 1 {
+func (g *garbleGenerator) Complete(_ context.Context, _ agent.Completion) (agent.Outcome, error) {
+	g.calls++
+	switch g.calls {
+	case 1:
 		return agent.Outcome{Text: "first try " + strings.Repeat("🖤]", 40)}, nil
+	case 2:
+		return agent.Outcome{Text: "still here, oppa flirt, i'm not going making anywhere"}, nil
 	}
-	return agent.Outcome{Text: "second try" + strings.Repeat("x", 50) + " tail"}, nil
+	return agent.Outcome{Text: "fine"}, nil
 }
 
-func TestEngineDegenerateAnswer(t *testing.T) {
-	gen := &breakGenerator{}
-	reply := quietEngine(gen).Reply(context.Background(), msg("hi"))
-	if gen.calls != 2 {
-		t.Fatalf("calls %d, want a regeneration", gen.calls)
-	}
-	if len(reply.Messages) != 1 || reply.Messages[0] != "second try" {
-		t.Errorf("messages: %q", reply.Messages)
-	}
-	for _, m := range reply.Messages {
-		if strings.Contains(m, "🖤]") || strings.Contains(m, "xxxx") {
-			t.Errorf("degenerate run reached the channel: %q", m)
+func warnLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var warns []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line: %q", line)
+		}
+		if entry["level"] == "WARN" && entry["msg"] == "turn_detail" && entry["outcome"] == "broken_answer" {
+			warns = append(warns, entry)
 		}
 	}
+	return warns
+}
+
+func TestEngineGarbledTwiceSendsAFixedLine(t *testing.T) {
+	var buf bytes.Buffer
+	gen := &garbleGenerator{}
+	e := &agent.Engine{System: "seed", Generator: gen, Log: slog.New(slog.NewJSONHandler(&buf, nil))}
+	reply := e.Reply(context.Background(), msg("hi"))
+	if gen.calls != 2 {
+		t.Fatalf("calls %d, want exactly one regeneration", gen.calls)
+	}
+	line := agent.FallbackLine(msg("hi").MessageID)
+	if len(reply.Messages) != 1 || reply.Messages[0] != line || !slices.Contains(agent.FallbackLines, line) {
+		t.Errorf("messages: %q, want the fixed line %q", reply.Messages, line)
+	}
+	if strings.Contains(strings.Join(reply.Messages, " "), "🖤") || !strings.Contains(reply.Reason, "going making") {
+		t.Errorf("garbled text reached the channel or the reason lacks the attempts: %+v", reply)
+	}
+	warns := warnLines(t, &buf)
+	if len(warns) != 2 {
+		t.Fatalf("want two WARN lines for the two attempts, got %d: %s", len(warns), buf.String())
+	}
+	for i, want := range []string{"attempt 1", "attempt 2"} {
+		reason, ok := warns[i]["reason"].(string)
+		if !ok || !strings.Contains(reason, want) {
+			t.Errorf("WARN line %d lacks %q: %v", i, want, warns[i])
+		}
+	}
+}
+
+// A garbled first attempt and a clean second one sends the second attempt.
+func TestEngineGarbledOnceSendsTheRegeneration(t *testing.T) {
+	gen := &garbleGenerator{}
+	e := quietEngine(gen)
+	gen.calls = 1 // the first answer is skipped; the garbled one is the first attempt
+	reply := e.Reply(context.Background(), msg("hi"))
+	if gen.calls != 3 || len(reply.Messages) != 1 || reply.Messages[0] != "fine" || reply.Reason != "" {
+		t.Errorf("calls %d reply %+v", gen.calls, reply)
+	}
+}
+
+// The fixed line varies with the message, so a burst does not repeat itself.
+func TestFallbackLineVaries(t *testing.T) {
+	seen := map[string]bool{}
+	for id := snowflake.ID(1); id <= 8; id++ {
+		line := agent.FallbackLine(id)
+		if !slices.Contains(agent.FallbackLines, line) {
+			t.Fatalf("line %q is not one of the fallback lines", line)
+		}
+		seen[line] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("eight messages got %d distinct lines", len(seen))
+	}
+}
+
+// The burst on the server: three messages within 1.3 s. Her replies to the
+// first two are posted after the third arrived, so their ids are higher than
+// the third message's. The window of the third turn must still hold them;
+// without them the model sees two unanswered messages and answers all of
+// them in one breath.
+func TestWindowKeepsHerRepliesPostedAfterTheTrigger(t *testing.T) {
+	gen := &recordingGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{msgs: []window.Message{
+		{ID: 98, AuthorID: 9, Author: "ann", Content: "nero?"},
+		{ID: 99, AuthorID: 9, Author: "ann", Content: "flirt with me"},
+		{ID: 101, AuthorID: 1, Author: "neroka", Content: "still here, oppa", Self: true},
+		{ID: 102, AuthorID: 1, Author: "neroka", Content: "come here then", Self: true},
+	}}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	trigger := msg("you still there")
+	trigger.MessageID = 100 // posted before her replies to the two messages above
+	e.Reply(context.Background(), trigger)
+	if len(gen.completions) != 1 {
+		t.Fatalf("calls %d", len(gen.completions))
+	}
+	msgs := gen.completions[0].Messages
+	// her two replies to the earlier messages form one turn between them and
+	// the trigger
+	if len(msgs) != 3 || roles(msgs) != "user assistant user " {
+		t.Fatalf("prompt: %d messages, roles %q", len(msgs), roles(msgs))
+	}
+	if hers, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); hers.Text != "still here, oppa\n\ncome here then" {
+		t.Errorf("her replies posted after the trigger are missing from the window: %q", hers.Text)
+	}
+	if last, _ := fantasy.AsContentType[fantasy.TextPart](msgs[2].Content[0]); last.Text != trigger.Input() {
+		t.Errorf("the trigger must be the last message: %q", last.Text)
+	}
+}
+
+// A message of his that arrived after the trigger is not in the window: it
+// gets its own turn.
+func TestWindowLeavesOutLaterMessagesOfHis(t *testing.T) {
+	gen := &recordingGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{msgs: []window.Message{
+		{ID: 98, AuthorID: 9, Author: "ann", Content: "hey"},
+		{ID: 101, AuthorID: 9, Author: "ann", Content: "later message"},
+	}}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	trigger := msg("the trigger")
+	trigger.MessageID = 99
+	e.Reply(context.Background(), trigger)
+	if len(gen.completions[0].Messages) != 2 {
+		t.Errorf("prompt has %d messages, want his earlier message and the trigger", len(gen.completions[0].Messages))
+	}
+}
+
+func roles(msgs []fantasy.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		b.WriteString(string(m.Role))
+		b.WriteByte(' ')
+	}
+	return b.String()
 }
