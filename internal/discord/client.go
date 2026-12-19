@@ -1,0 +1,146 @@
+package discord
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/disgoorg/disgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/neroka-app/neroka/internal/config"
+)
+
+// RESTSender sends through disgo's REST client.
+type RESTSender struct {
+	Rest rest.Rest
+}
+
+// TriggerTyping implements Sender.
+func (s RESTSender) TriggerTyping(ctx context.Context, channelID snowflake.ID) error {
+	return s.Rest.SendTyping(channelID, rest.WithCtx(ctx))
+}
+
+// CreateMessage implements Sender.
+func (s RESTSender) CreateMessage(ctx context.Context, channelID snowflake.ID, message discord.MessageCreate) (*discord.Message, error) {
+	return s.Rest.CreateMessage(channelID, message, rest.WithCtx(ctx))
+}
+
+// Client is the running Discord connection.
+type Client struct {
+	bot    *bot.Client
+	router *Router
+	log    *slog.Logger
+	notice *StartupNotice
+}
+
+// New builds the client and its router. It opens no connection.
+// New builds the client and its router. Extra disgo options are appended
+// (tests point the REST client and the gateway at fakes). It opens no
+// connection and never touches presence, status, avatar or username: another
+// runtime shares this bot token.
+func New(cfg config.Config, responder Responder, log *slog.Logger, version, commit, personaSource string, opts ...bot.ConfigOpt) (*Client, error) {
+	router := &Router{
+		Guilds:    cfg.Guilds,
+		Channels:  cfg.Channels,
+		Responder: responder,
+		Log:       log,
+	}
+	base := []bot.ConfigOpt{
+		bot.WithLogger(log),
+		bot.WithRestConfigOpts(rest.WithDefaultAllowedMentions(noMentions)),
+		bot.WithEventListenerFunc(router.OnMessageCreate),
+		bot.WithGatewayConfigOpts(
+			gateway.WithIntents(gateway.IntentGuildMessages, gateway.IntentMessageContent),
+			gateway.WithAutoReconnect(true),
+		),
+	}
+	client, err := disgo.New(cfg.DiscordToken, append(base, opts...)...)
+	if err != nil {
+		return nil, err
+	}
+	router.BotID = client.ID()
+	router.Sender = RESTSender{Rest: client.Rest}
+	return &Client{bot: client, router: router, log: log, notice: &StartupNotice{
+		Sender:        RESTSender{Rest: client.Rest},
+		Channels:      cfg.Channels,
+		OpsChannel:    cfg.OpsChannel,
+		Version:       version,
+		Commit:        commit,
+		PersonaSource: personaSource,
+		Log:           log,
+	}}, nil
+}
+
+// GatewayState reports the gateway status for the health endpoint.
+func (c *Client) GatewayState() string {
+	return c.bot.Gateway.Status().String()
+}
+
+// Run opens the gateway and blocks until ctx is done. disgo reconnects by
+// itself with exponential backoff; the router and its allowlists are kept
+// across reconnects.
+func (c *Client) Run(ctx context.Context) error {
+	if err := c.bot.OpenGateway(ctx); err != nil {
+		return err
+	}
+	c.log.Info("gateway online", "bot_id", c.router.BotID.String(), "guilds", len(c.router.Guilds), "channels", len(c.router.Channels))
+	// Exactly once per process start, never again on a reconnect: disgo
+	// reconnects inside OpenGateway's session and Run is not re-entered.
+	c.notice.Post(ctx)
+	<-ctx.Done()
+	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	c.bot.Close(shutdown)
+	return nil
+}
+
+// Router exposes the router for checks.
+func (c *Client) Router() *Router { return c.router }
+
+// StartupNotice posts the one-line "online" notice to the ops channel.
+type StartupNotice struct {
+	Sender        Sender
+	Channels      map[snowflake.ID]struct{}
+	OpsChannel    snowflake.ID
+	Version       string
+	Commit        string
+	PersonaSource string
+	Log           *slog.Logger
+	posted        bool
+}
+
+// shortCommit is the length of the commit hash in the notice.
+const shortCommit = 7
+
+// Post sends the notice once. It does nothing when no ops channel is set or
+// when the ops channel is one of the persona channels (including the
+// no-allowlist case, where every served channel is a persona channel).
+func (n *StartupNotice) Post(ctx context.Context) {
+	if n.posted || n.OpsChannel == 0 {
+		return
+	}
+	n.posted = true
+	if _, persona := n.Channels[n.OpsChannel]; len(n.Channels) == 0 || persona {
+		n.Log.Warn("ops channel is a persona channel; no start-up notice", "channel_id", n.OpsChannel.String())
+		return
+	}
+	commit := n.Commit
+	if len(commit) > shortCommit {
+		commit = commit[:shortCommit]
+	}
+	_, err := n.Sender.CreateMessage(ctx, n.OpsChannel, discord.MessageCreate{
+		Content:         fmt.Sprintf("neroka %s (%s) online, %s persona", n.Version, commit, n.PersonaSource),
+		AllowedMentions: &noMentions,
+	})
+	if err != nil {
+		n.Log.Warn("start-up notice failed", "channel_id", n.OpsChannel.String(), "err", err.Error())
+		return
+	}
+	n.Log.Info("start-up notice posted", "channel_id", n.OpsChannel.String())
+}

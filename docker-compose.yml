@@ -1,0 +1,25 @@
+# Local run. The two tokens come from the env file named in NEROKA_ENV_FILE
+# (default: ./.env) as DISCORD_BOT_TOKEN and ZAI_API_KEY; nothing else is
+# needed. The image must start with only these two.
+services:
+  neroka:
+    image: neroka/neroka:main
+    build: .
+    restart: unless-stopped
+    env_file:
+      - ${NEROKA_ENV_FILE:-./.env}
+    environment:
+      NEROKA_DISCORD_TOKEN: ${DISCORD_BOT_TOKEN:?set DISCORD_BOT_TOKEN in the env file}
+      NEROKA_ZAI_API_KEY: ${ZAI_API_KEY:?set ZAI_API_KEY in the env file}
+      # the bot is a member of several guilds; the service answers only here
+      NEROKA_GUILDS: "1583232406943564019"
+      # optional narrowing inside the guild, and the ops channel for the
+      # start-up notice (must not be one of the channels above)
+      NEROKA_CHANNELS: ${NEROKA_CHANNELS:-}
+      NEROKA_OPS_CHANNEL: ${NEROKA_OPS_CHANNEL:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - neroka-data:/data
+volumes:
+  neroka-data:

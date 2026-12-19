@@ -1,0 +1,145 @@
+version: "2"
+
+# Strict: every linter runs except the style-noise and team-tuning ones
+# listed below, with hardened settings for the important ones. Findings are
+# fixed in code; //nolint needs a specific reason and is rare.
+run:
+  timeout: 5m
+
+linters:
+  default: all
+  disable:
+    # style: line length is a matter of taste and fights table tests
+    - lll
+    # style: nobody here benefits from whitespace rules above statements
+    - wsl
+    - wsl_v5
+    - nlreturn
+    # style: full struct initialisation fights config structs and fakes
+    - exhaustruct
+    - exhaustruct_v5
+    # style: function length and nesting say nothing about complexity here
+    - funlen
+    - cyclop
+    - nestif
+    # style: package-level vars are the normal way to hold regexps and flags
+    - gochecknoglobals
+    # style: init is the idiomatic place for flag and embed wiring
+    - gochecknoinits
+    # style: comment punctuation is not worth a finding
+    - godot
+    # style: returning interfaces is what the policy hook and sender
+    # interfaces are for
+    - ireturn
+    # style: magic-number noise on Discord and protocol limits named at use
+    - mnd
+    # style: short names like id, m, r are idiomatic Go
+    - varnamelen
+    # style: dynamic errors are fine inside a service that logs them once
+    - err113
+    # style: tests exercise the exported API on purpose
+    - testpackage
+    # style: subtests share fakes and must not run in parallel
+    - paralleltest
+    # style: errors from internal packages are logged, not wrapped again
+    - wrapcheck
+    # style: similar table-test bodies and fakes are intentional
+    - dupl
+    # style: inline `if err := f(); err != nil` is idiomatic Go
+    - noinlineerr
+    # style: method order inside a type is not worth churn
+    - funcorder
+    # style: the CLI prints to stdout and stderr by design
+    - forbidigo
+    # style: Discord's own spelling is X-RateLimit-*, which must stay verbatim
+    - canonicalheader
+    # style: embedded http.Server / httptest.Server fields next to regular
+    # fields is a common, readable fake pattern
+    - embeddedstructfieldcheck
+    # style: the JSON field names are the health API contract (snake_case)
+    - tagliatelle
+    # tuning: the default deny-list forbids every import; a package rule set
+    # is a team decision for later
+    - depguard
+  settings:
+    errcheck:
+      check-blank: true
+      check-type-assertions: true
+    govet:
+      enable-all: true
+      disable:
+        # pointer-data alignment of structs has no measurable effect in a
+        # service that allocates a handful of small structs per turn
+        - fieldalignment
+      settings:
+        shadow:
+          strict: true
+    staticcheck:
+      checks: ["all", "-QF1003"] # QF1003: switch vs if-else chains are a judgement call
+    revive:
+      enable-all-rules: true
+      rules:
+        # revive rules that duplicate the exclusions above or need team tuning
+        - name: add-constant
+          disabled: true
+        - name: cyclomatic
+          disabled: true
+        - name: cognitive-complexity
+          disabled: true
+        - name: function-length
+          disabled: true
+        - name: line-length-limit
+          disabled: true
+        - name: max-public-structs
+          disabled: true
+        - name: file-header
+          disabled: true
+        - name: argument-limit
+          disabled: true
+        - name: banned-characters
+          disabled: true
+        - name: import-shadowing
+          disabled: true
+        - name: unhandled-error
+          disabled: true
+        - name: confusing-naming
+          disabled: true
+        - name: flag-parameter
+          disabled: true
+        - name: early-return
+          disabled: true
+        - name: deep-exit
+          disabled: true
+    gosec:
+      includes:
+        - G101
+        - G104
+        - G111
+        - G201
+        - G202
+        - G304
+        - G306
+        - G401
+        - G402
+        - G501
+        - G505
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+  exclusions:
+    presets:
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          # tests use weak dummy values on purpose and talk to fakes
+          - gosec
+          - goconst
+          - forcetypeassert
+          - noctx
+          - bodyclose
+          - err113
+          - dogsled

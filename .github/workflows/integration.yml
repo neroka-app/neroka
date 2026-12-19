@@ -1,0 +1,118 @@
+# Real-Discord integration tests against the freshly built image, run inside
+# the runner: on pull requests the image is only built and run; on main the
+# same job runs next to the image publish. The job name is `integration`.
+#
+# Secrets are only available to branches of this repository. A pull request
+# from a fork fails with a clear message instead of running half a suite.
+name: Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  secrets: write
+  variables: write
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: neroka/neroka:ci
+  TEST_GUILD: "1583232406943564019"
+
+jobs:
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: required secrets
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+        run: |
+          missing=0
+          test -n "$DISCORD_BOT_TOKEN" || { echo "::error::secret DISCORD_BOT_TOKEN is not available to this run (pull requests from forks do not get repository secrets)"; missing=1; }
+          test -n "$ZAI_API_KEY" || { echo "::error::secret ZAI_API_KEY is not available to this run"; missing=1; }
+          command -v jq >/dev/null || { echo "::error::jq is required"; missing=1; }
+          exit $missing
+      - name: docker build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: ci channel and webhook
+        id: infra
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          API: https://discord.com/api/v10
+        run: |
+          set -euo pipefail
+          api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
+          # the channel (ci-tests), created once
+          channel="$(api "$API/guilds/$TEST_GUILD/channels" | jq -r '.[] | select(.name=="ci-tests") | .id')"
+          if [ -z "$channel" ]; then
+            channel="$(api -X POST -d '{"name":"ci-tests"}' "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+          fi
+          # the webhook the suite posts through (neroka-ci), created once
+          webhook="$(api "$API/guilds/$TEST_GUILD/webhooks" | jq -r --arg c "$channel" '.[] | select(.channel_id==$c and .name=="neroka-ci") | .url')"
+          if [ -z "$webhook" ]; then
+            webhook="$(api -X POST -d '{"name":"neroka-ci"}' "$API/channels/$channel/webhooks" | jq -r .url)"
+          fi
+          # both are test infrastructure this workflow owns; store them for
+          # later runs and hand them to this run directly
+          gh secret set DISCORD_CI_WEBHOOK_URL --repo "$GITHUB_REPOSITORY" --body "$webhook"
+          gh variable set CI_CHANNEL_ID --repo "$GITHUB_REPOSITORY" --body "$channel"
+          echo "::add-mask::$webhook"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "webhook=$webhook" >> "$GITHUB_OUTPUT"
+      - name: start container
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+        run: |
+          docker run -d --name neroka -p 127.0.0.1:8080:8080 \
+            -e NEROKA_DISCORD_TOKEN="$DISCORD_BOT_TOKEN" \
+            -e NEROKA_ZAI_API_KEY="$ZAI_API_KEY" \
+            -e NEROKA_GUILDS="$TEST_GUILD" \
+            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }}" \
+            -e NEROKA_LOG_LEVEL=debug \
+            "$IMAGE"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz | jq -e '.gateway=="Ready"' >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+      - name: integration tests
+        env:
+          NEROKA_INTEGRATION_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          NEROKA_INTEGRATION_WEBHOOK_URL: ${{ steps.infra.outputs.webhook }}
+          NEROKA_INTEGRATION_CHANNEL_ID: ${{ steps.infra.outputs.channel }}
+        run: go test -tags=integration -v -count=1 -timeout 15m ./integration/...
+      - name: container logs
+        if: failure()
+        run: docker logs neroka > container.log 2>&1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: container-logs
+          path: container.log
+      - name: stop container
+        if: always()
+        run: docker rm -f neroka

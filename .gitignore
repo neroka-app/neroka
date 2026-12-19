@@ -1,0 +1,6 @@
+/bin/
+/neroka
+/data/
+.env
+*.test
+coverage.out

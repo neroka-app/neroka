@@ -1,0 +1,9 @@
+.git
+.github
+data
+integration
+Makefile
+README.md
+docker-compose.yml
+.golangci.yml
+neroka
