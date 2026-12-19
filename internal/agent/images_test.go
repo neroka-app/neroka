@@ -32,7 +32,15 @@ func (g *noteGenerator) Complete(ctx context.Context, c agent.Completion) (agent
 }
 
 // pictureKit offers one tool that reports a posted result when told to.
-type pictureKit struct{ post bool }
+type pictureKit struct {
+	post   bool
+	called string
+}
+
+func (k *pictureKit) Call(_ context.Context, _ agent.Request, name, _ string) (*agent.TurnState, fantasy.ToolResponse, error) {
+	k.called = name
+	return &agent.TurnState{Posted: true}, fantasy.ToolResponse{Type: "text"}, nil
+}
 
 func (k *pictureKit) Tools(_ context.Context, _ agent.Request) ([]fantasy.AgentTool, *agent.TurnState) {
 	state := &agent.TurnState{}
@@ -69,6 +77,29 @@ func TestImageNoteAndToolsReachTheModel(t *testing.T) {
 	if !slices.Equal(reply.Messages, []string{"one sec"}) {
 		t.Errorf("reply %+v", reply)
 	}
+}
+
+func TestToolCallWrittenAsTextIsRunAllTheSame(t *testing.T) {
+	kit := &pictureKit{}
+	gen := &noteGenerator{text: `take_a_picture:{"say":"one sec","wish":"me on a rooftop"}`}
+	// the generator offers no tool, so the loop cannot have run one
+	reply := (&agent.Engine{System: "s", Generator: &plainGenerator{gen.text}, Toolkit: kit}).Reply(context.Background(), picRequest)
+	if kit.called != "take_a_picture" || len(reply.Messages) != 0 || reply.Outcome != agent.OutcomeTool {
+		t.Fatalf("called %q, reply %+v", kit.called, reply)
+	}
+	if call, ok := agent.TextualCall("  look_at_image: {\"image\":\"123\"}\n"); !ok || call.Name != "look_at_image" || call.Input == "" {
+		t.Errorf("textual call not recognised: %+v %v", call, ok)
+	}
+	if _, ok := agent.TextualCall("sure, one sec"); ok {
+		t.Error("an ordinary answer was taken for a tool call")
+	}
+}
+
+// plainGenerator returns fixed text and offers no tools.
+type plainGenerator struct{ text string }
+
+func (g *plainGenerator) Generate(context.Context, string, string) (string, error) {
+	return g.text, nil
 }
 
 func TestPostedResultSendsNoModelText(t *testing.T) {

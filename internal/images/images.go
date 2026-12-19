@@ -222,6 +222,19 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 	}, state
 }
 
+// Call implements agent.Toolkit: the tool by name, run with the given JSON
+// input, as fantasy would have run a structured call.
+func (t *Toolkit) Call(ctx context.Context, msg agent.Request, name, input string) (*agent.TurnState, fantasy.ToolResponse, error) {
+	list, state := t.Tools(ctx, msg)
+	for _, tool := range list {
+		if tool.Info().Name == name {
+			res, err := tool.Run(ctx, fantasy.ToolCall{ID: "text", Name: name, Input: input})
+			return state, res, err
+		}
+	}
+	return state, fantasy.NewTextErrorResponse("there is no tool named " + name), nil
+}
+
 // ack posts the acknowledgement at once, before any work: the model's own
 // line if it gave one, else one of the fixed lines. It also moves the
 // deadline of the turn: it counts from here.

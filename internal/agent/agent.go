@@ -111,6 +111,29 @@ type TurnState struct {
 type Toolkit interface {
 	// Tools returns the tools of the turn and the state they report to.
 	Tools(ctx context.Context, msg Request) (tools []fantasy.AgentTool, state *TurnState)
+	// Call runs one tool by name with a JSON input: what the engine does
+	// when the model wrote a tool call as text instead of a structured call.
+	Call(ctx context.Context, msg Request, name, input string) (state *TurnState, res fantasy.ToolResponse, err error)
+}
+
+// textualCall is a tool call the model wrote as text: the tool's name, a
+// colon and a JSON object, and nothing else. Some OpenAI-compatible models
+// do this in place of a structured call; seen in the pipeline.
+var textualCall = regexp.MustCompile(`(?s)^\s*(take_a_picture|look_at_image|restyle_image)\s*:\s*(\{.*\})\s*$`)
+
+// TextualCall reports a tool call the model wrote as text, if the answer is
+// only that. An ordinary answer gives an empty Tool.
+type TextCall struct {
+	Name  string
+	Input string
+}
+
+func TextualCall(text string) (TextCall, bool) {
+	m := textualCall.FindStringSubmatch(text)
+	if m == nil {
+		return TextCall{}, false
+	}
+	return TextCall{Name: m[1], Input: m[2]}, true
 }
 
 // Budget moves the deadline of a turn when long work starts. The router
@@ -256,7 +279,24 @@ func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
 		out.posted = c.State.Posted
 	}
 	out.text = text
-	return out, err
+	if err != nil || c.State == nil || out.posted {
+		return out, err
+	}
+	// the model wrote the call as text: the harness runs it just the same
+	call, ok := TextualCall(out.text)
+	if !ok {
+		return out, nil
+	}
+	state, res, err := e.Toolkit.Call(ctx, msg, call.Name, call.Input)
+	if state != nil {
+		out.posted = state.Posted
+	}
+	if err != nil {
+		return out, err
+	}
+	out.text = res.Content // what is left for the model to say; nothing when the result was posted
+	e.log(msg, "textual_tool_call", call.Name)
+	return out, nil
 }
 
 // answer is the final text of the model calls of a turn, after the English
