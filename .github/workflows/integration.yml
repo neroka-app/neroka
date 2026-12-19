@@ -14,8 +14,6 @@ on:
 
 permissions:
   contents: read
-  secrets: write
-  variables: write
 
 concurrency:
   group: integration-${{ github.ref }}
@@ -59,26 +57,31 @@ jobs:
       - name: ci channel and webhook
         id: infra
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          STORED_CHANNEL: ${{ vars.CI_CHANNEL_ID }}
+          STORED_WEBHOOK: ${{ secrets.DISCORD_CI_WEBHOOK_URL }}
           API: https://discord.com/api/v10
         run: |
           set -euo pipefail
           api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
-          # the channel (ci-tests), created once
-          channel="$(api "$API/guilds/$TEST_GUILD/channels" | jq -r '.[] | select(.name=="ci-tests") | .id')"
-          if [ -z "$channel" ]; then
-            channel="$(api -X POST -d '{"name":"ci-tests"}' "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+          # The workflow token cannot write repository secrets or variables,
+          # so the channel id and the webhook URL are stored once by an
+          # operator (see README); when they are missing the job creates the
+          # test infrastructure itself and uses it for this run.
+          channel="$STORED_CHANNEL"
+          webhook="$STORED_WEBHOOK"
+          if [ -z "$channel" ] || [ -z "$webhook" ]; then
+            all_channels="$(api "$API/guilds/$TEST_GUILD/channels")"
+            channel="$(jq -r '.[] | select(.name=="ci-tests") | .id' <<< "$all_channels")"
+            if [ -z "$channel" ]; then
+              channel="$(api -X POST -d '{"name":"ci-tests"}' "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+            fi
+            webhook="$(api "$API/guilds/$TEST_GUILD/webhooks" | jq -r --arg c "$channel" '.[] | select(.channel_id==$c and .name=="neroka-ci") | .url')"
+            if [ -z "$webhook" ]; then
+              webhook="$(api -X POST -d '{"name":"neroka-ci"}' "$API/channels/$channel/webhooks" | jq -r .url)"
+            fi
+            echo "::warning::CI_CHANNEL_ID or DISCORD_CI_WEBHOOK_URL is not stored; created or reused the test infrastructure for this run. Store them with: gh variable set CI_CHANNEL_ID --body <channel id> && gh secret set DISCORD_CI_WEBHOOK_URL < webhook url"
           fi
-          # the webhook the suite posts through (neroka-ci), created once
-          webhook="$(api "$API/guilds/$TEST_GUILD/webhooks" | jq -r --arg c "$channel" '.[] | select(.channel_id==$c and .name=="neroka-ci") | .url')"
-          if [ -z "$webhook" ]; then
-            webhook="$(api -X POST -d '{"name":"neroka-ci"}' "$API/channels/$channel/webhooks" | jq -r .url)"
-          fi
-          # both are test infrastructure this workflow owns; store them for
-          # later runs and hand them to this run directly
-          gh secret set DISCORD_CI_WEBHOOK_URL --repo "$GITHUB_REPOSITORY" --body "$webhook"
-          gh variable set CI_CHANNEL_ID --repo "$GITHUB_REPOSITORY" --body "$channel"
           echo "::add-mask::$webhook"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "webhook=$webhook" >> "$GITHUB_OUTPUT"
@@ -94,7 +97,7 @@ jobs:
             -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }}" \
             -e NEROKA_LOG_LEVEL=debug \
             "$IMAGE"
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/healthz | jq -e '.gateway=="Ready"' >/dev/null; then break; fi
             sleep 1
           done

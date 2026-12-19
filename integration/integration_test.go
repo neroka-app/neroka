@@ -115,35 +115,42 @@ func (c *client) postWebhook(ctx context.Context, content string) (string, error
 	return m.ID, errors.Join(readErr, closeErr, json.Unmarshal(raw, &m))
 }
 
-// replies polls the channel until the bot has answered after the probe.
+// replies polls the channel until the bot has answered after the probe,
+// then waits a moment for a multi-message answer to finish.
 func (c *client) replies(ctx context.Context, probeID string) ([]message, error) {
 	since, idErr := strconv.ParseInt(probeID, 10, 64)
 	if idErr != nil {
 		return nil, fmt.Errorf("probe message id %q: %w", probeID, idErr)
 	}
 	deadline := time.Now().Add(60 * time.Second)
-	var found []message
-	for time.Now().Before(deadline) {
-		var page []message
-		if err := c.get(ctx, "/channels/"+channelID+"/messages?limit=20", &page); err != nil {
+	for {
+		found, err := c.botMessagesSince(ctx, since)
+		if err != nil {
 			return nil, err
 		}
-		found = found[:0]
-		for _, m := range page {
-			id, parseErr := strconv.ParseInt(m.ID, 10, 64)
-			if parseErr == nil && id > since && m.Author.ID == c.botID {
-				found = append(found, m)
-			}
-		}
 		if len(found) > 0 {
-			// give a multi-message answer a moment to finish
 			time.Sleep(3 * time.Second)
-			continue
+			return c.botMessagesSince(ctx, since)
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("no reply within 60 seconds")
 		}
 		time.Sleep(time.Second)
 	}
-	if len(found) == 0 {
-		return nil, errors.New("no reply within 60 seconds")
+}
+
+// botMessagesSince lists the bot's messages newer than an id, oldest first.
+func (c *client) botMessagesSince(ctx context.Context, since int64) ([]message, error) {
+	var page []message
+	if err := c.get(ctx, "/channels/"+channelID+"/messages?limit=20", &page); err != nil {
+		return nil, err
+	}
+	var found []message
+	for _, m := range page {
+		id, parseErr := strconv.ParseInt(m.ID, 10, 64)
+		if parseErr == nil && id > since && m.Author.ID == c.botID {
+			found = append([]message{m}, found...)
+		}
 	}
 	return found, nil
 }
@@ -151,7 +158,7 @@ func (c *client) replies(ctx context.Context, probeID string) ([]message, error)
 func nonce() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	return "#" + hex.EncodeToString(b[:2])
 }
 
 func TestNerokaAnswersProbes(t *testing.T) {
