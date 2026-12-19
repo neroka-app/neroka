@@ -166,8 +166,15 @@ func render(msgs []Message) rendered {
 		w.Messages++
 		n := len(w.turns)
 		if n > 0 && w.turns[n-1].Self == m.Self && (!m.Self && w.turns[n-1].author == m.AuthorID || m.Self) {
-			w.turns[n-1].Text += "\n" + body
-			w.Chars += len(body) + 1
+			// her own consecutive messages were separate bubbles: a blank
+			// line keeps them in the form she wrote them, and the form she
+			// copies back
+			sep := "\n"
+			if m.Self {
+				sep = "\n\n"
+			}
+			w.turns[n-1].Text += sep + body
+			w.Chars += len(body) + len(sep)
 			continue
 		}
 		text := body

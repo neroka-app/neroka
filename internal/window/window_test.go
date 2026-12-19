@@ -62,7 +62,7 @@ func TestBuildMergesTurnsAndLeavesOtherBotsOut(t *testing.T) {
 		{ID: 15, AuthorID: benID, Author: "ben", Content: "", Attachments: []string{"[attachment: cat.png]"}},
 	}
 	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(9, msgs)
-	want := "ann wrote: / hey / you there | [neroka] hi ann / ♥ | ben wrote: / [attachment: cat.png] | "
+	want := "ann wrote: / hey / you there | [neroka] hi ann /  / ♥ | ben wrote: / [attachment: cat.png] | "
 	if got := renderText(w); got != want {
 		t.Errorf("turns:\n got %q\nwant %q", got, want)
 	}
