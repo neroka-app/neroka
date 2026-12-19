@@ -1,20 +1,30 @@
-# One pipeline: ci (the CI workflow), then integration (the Integration
-# workflow), then the image. It runs on every push to main, every Sunday
-# 04:00 UTC as a rebuild of the default branch, and on demand. The job names
-# `ci`, `integration` and `image` are the required status checks; the same
-# `ci` and `integration` also run on pull requests through their own
-# workflows.
+# One pipeline for every trigger (push to main, pull request, schedule,
+# workflow_dispatch): build -> ci and integration in parallel -> publish.
 #
-# Tags and labels come from docker/metadata-action: `main` on the default
-# branch (what the server's Compose file and Watchtower watch), `sha-<short
-# commit>`, `latest` on the default branch, `pr-<number>` on pull requests
-# (built, never pushed), `v<version>` on release tags, and the build date
-# (`YYYYMMDD`) so a scheduled rebuild is recognisable.
+# build:   the image is built once for linux/amd64 with the immutable
+#          tags of docker/metadata-action (`sha-<short commit>`, `pr-<n>`)
+#          and pushed; its digest is the only thing the next jobs use.
+# ci:      unit tests, lint, build (ci.yml).
+# integration: pulls exactly that digest and runs the suite on real Discord
+#          (integration.yml). Fork pull requests get no secrets and stop
+#          here with a clear message.
+# publish: on main after integration succeeded, no rebuild: the tags `main`,
+#          `latest`, the date (`YYYYMMDD`) and `v<version>` are moved onto
+#          the tested digest with `docker buildx imagetools create`. The
+#          arm64 is left out for now (single-platform build, no QEMU); to
+#          add it back, add docker/setup-qemu-action and linux/arm64 to
+#          platforms. The
+#          server's Watchtower watches `main`, so it deploys only images
+#          that passed the integration suite. Then old test tags are pruned.
+#
+# Immutable tags exist before the test: only `main`, `latest`, date tags and
+# `v*` point at tested images.
 name: Docker
 
 on:
   push:
     branches: [main]
+  pull_request:
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:
@@ -22,8 +32,7 @@ on:
 permissions:
   contents: read
 
-# one pipeline at a time per branch: a newer push waits, never cancels an
-# image that is being pushed
+# one pipeline at a time per branch; a newer run waits, never cancels a push
 concurrency:
   group: docker-${{ github.ref }}
   cancel-in-progress: false
@@ -32,31 +41,99 @@ env:
   IMAGE: neroka/neroka
 
 jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: push decision
+        id: when
+        env:
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [ -n "$DOCKER_USERNAME" ] && [ -n "$DOCKER_PASSWORD" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::notice::no Docker Hub credentials on this pull request (a fork): the image is built without being pushed, and the integration job is skipped"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::variable DOCKER_USERNAME and secret DOCKER_PASSWORD are required to push the image"
+            exit 1
+          fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.when.outputs.push == 'true'
+        with:
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=pr
+      - name: build date
+        id: build
+        env:
+          LABELS: ${{ steps.meta.outputs.labels }}
+        run: |
+          created="$(grep '^org.opencontainers.image.created=' <<< "$LABELS" | cut -d= -f2-)"
+          test -n "$created" || created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "date=$created" >> "$GITHUB_OUTPUT"
+      - id: docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          # a scheduled or manual rebuild re-pulls the Go builder and the
+          # Alpine base; a push reuses the cached layers
+          pull: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          push: ${{ steps.when.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.build.outputs.date }}
+      - name: image reference
+        id: ref
+        env:
+          DIGEST: ${{ steps.docker.outputs.digest }}
+          PUSHED: ${{ steps.when.outputs.push }}
+        run: echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+        if: env.PUSHED == 'true'
+
   ci:
     name: ci
+    needs: build
     uses: ./.github/workflows/ci.yml
 
   integration:
     name: integration
-    needs: ci
+    needs: build
+    if: needs.build.outputs.image != ''
     uses: ./.github/workflows/integration.yml
+    with:
+      image: ${{ needs.build.outputs.image }}
     secrets:
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
 
-  image:
-    name: image
-    needs: [ci, integration]
+  publish:
+    name: publish
+    # only main, only after the suite passed; pull requests stop after ci
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build, ci, integration]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: required secrets
-        run: |
-          test -n "${{ vars.DOCKER_USERNAME }}" || { echo "::error::variable DOCKER_USERNAME is not set"; exit 1; }
-          test -n "${{ secrets.DOCKER_PASSWORD }}" || { echo "::error::secret DOCKER_PASSWORD is not set"; exit 1; }
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKER_USERNAME }}
@@ -68,30 +145,36 @@ jobs:
           flavor: latest=false
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
-            type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
             type=schedule,pattern={{date 'YYYYMMDD'}}
             type=semver,pattern={{version}}
-      - name: build date
-        id: build
+      - name: move tags to the tested image
         env:
-          LABELS: ${{ steps.meta.outputs.labels }}
+          DIGEST: ${{ needs.build.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          created="$(grep '^org.opencontainers.image.created=' <<< "$LABELS" | cut -d= -f2-)"
-          test -n "$created" || created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "date=$created" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          # a scheduled or manual rebuild re-pulls the Go builder and the
-          # Alpine base; a push reuses the cached layers
-          pull: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
-            DATE=${{ steps.build.outputs.date }}
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$DIGEST"
+      - name: prune test tags
+        env:
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Docker Hub: a JWT for the account, then the tag list
+          jwt="$(jq -r .token <<< "$(curl -fsS -u "$DOCKER_USERNAME:$DOCKER_PASSWORD" "https://hub.docker.com/v2/users/login")")"
+          tags="$(curl -fsS -H "Authorization: JWT $jwt" "https://hub.docker.com/v2/repositories/neroka/neroka/tags?page_size=100" | jq -r '.results[] | [.name, .last_updated] | @tsv')"
+          # pr tags of closed pull requests
+          closed="$(gh pr list --repo "$REPO" --state closed --limit 200 --json number --jq '.[].number' | sed 's/^/pr-/' | sort)"
+          while IFS= read -r name; do
+            case "$name" in pr-*) ;; *) continue ;; esac
+            grep -qx "$name" <<< "$closed" || continue
+            curl -fsS -X DELETE -H "Authorization: JWT $jwt" "https://hub.docker.com/v2/repositories/neroka/neroka/tags/$name" && echo "deleted $name"
+          done <<< "$(cut -f1 <<< "$tags")"
+          # keep the twenty newest sha tags
+          grep '^sha-' <<< "$tags" | sort -t $'\t' -k2,2r | tail -n +21 | while IFS=$'\t' read -r name _; do
+            curl -fsS -X DELETE -H "Authorization: JWT $jwt" "https://hub.docker.com/v2/repositories/neroka/neroka/tags/$name" && echo "deleted $name"
+          done

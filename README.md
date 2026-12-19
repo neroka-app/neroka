@@ -144,26 +144,40 @@ Work happens through pull requests. Every check runs on `pull_request` as
 well as on `main`, with stable job names that become required status
 checks:
 
+One pipeline, [docker.yml](.github/workflows/docker.yml), runs on every
+push to `main`, every pull request, every Sunday 04:00 UTC and on demand:
+`build` -> `ci` and `integration` in parallel -> `publish` (main only).
+
+- `build`: the image is built once (linux/amd64; arm64 is left out for
+  now, add `docker/setup-qemu-action` and the platform to get it back)
+  with the immutable tags `sha-<short commit>` and `pr-<number>`, pushed,
+  and referenced by digest from here on.
 - `ci` ([ci.yml](.github/workflows/ci.yml)): gofmt, vet, golangci-lint,
-  tests with the race detector, build, Docker build without push.
+  arbitre, tests with the race detector, build.
 - `integration` ([integration.yml](.github/workflows/integration.yml)):
-  real Discord, against the image built inside the runner. The job finds or
-  creates the `ci-tests` channel in the test guild through the Discord API,
-  creates a webhook for the run, posts four probes and deletes the webhook
-  in an `always` step.
-- `image` ([docker.yml](.github/workflows/docker.yml)): the one pipeline.
-  It runs on every push to `main`, every Sunday 04:00 UTC and on demand,
-  as `ci` -> `integration` -> `image`: build for amd64 and arm64 with
-  `docker/metadata-action` tags and OCI labels, pushed after both pass.
+  pulls exactly that digest and runs real Discord: the job finds or
+  creates the `ci-tests` channel through the Discord API, creates a
+  webhook for the run, posts four probes and deletes the webhook in an
+  `always` step. A fork pull request has no secrets and stops after `ci`
+  with a clear message.
+- `publish` (main, after both passed): no rebuild. `main`, `latest`, the
+  date tag and `v<version>` are moved onto the tested digest with
+  `docker buildx imagetools create`, so the server's Watchtower deploys
+  only images that passed the suite. Then `pr-` tags of closed pull
+  requests are deleted and only the twenty newest `sha-` tags are kept.
 
 With the checks green a pull request auto-merges (auto-merge is not enabled
 yet; until then green pull requests are merged by hand); the server deploys
 the `main` tag through Watchtower.
 
+Immutable tags exist before the test, so untested images sit in the
+registry under `sha-...` and `pr-...`; only `main`, `latest`, date tags and
+`v*` tags point at tested images.
+
 Tags: `main` and `latest` on the default branch, `sha-<short commit>`, the
 build date (`20261221`) so a scheduled rebuild is recognisable,
-`v<version>` on release tags, and `pr-<number>` for pull requests (built
-only, never pushed). The image carries the OCI labels `source`, `revision`
+`v<version>` on release tags, and `pr-<number>` for pull requests (pushed
+from a branch of this repository, never from a fork). The image carries the OCI labels `source`, `revision`
 and `created`; `created` is also embedded in the binary and shown by
 `neroka version` and in the start-up notice
 (`neroka <version> (<commit>) built <YYYY-MM-DD> online`).

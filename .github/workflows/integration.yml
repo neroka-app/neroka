@@ -1,7 +1,6 @@
-# Real-Discord integration tests against the image built inside the runner,
-# never pushed from here. Runs on every pull request and on main as the
-# second job of the Docker pipeline (workflow_call). The job name is
-# `integration`.
+# Real-Discord integration tests against the image the pipeline built
+# (docker.yml, workflow_call): pulled by digest, exactly what is published
+# on main. The job name is `integration`.
 #
 # Secrets are only available to branches of this repository. On a pull
 # request without them (a fork) the job skips with a clear
@@ -14,8 +13,12 @@
 name: Integration
 
 on:
-  pull_request:
   workflow_call:
+    inputs:
+      image:
+        type: string
+        description: The image to test, neroka/neroka@sha256:...
+        required: true
     secrets:
       DISCORD_BOT_TOKEN:
         required: true
@@ -33,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: neroka/neroka:ci
+  IMAGE: ${{ inputs.image }}
   TEST_GUILD: "1583232406943564019"
 
 jobs:
@@ -61,23 +64,10 @@ jobs:
             exit 0
           fi
           exit "$missing"
-      - name: short sha
-        id: sha
-        if: steps.secrets.outputs.skip != 'true'
-        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-      - name: docker build
-        if: steps.secrets.outputs.skip != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: false
-          load: true
-          tags: ${{ env.IMAGE }}
-          build-args: |
-            VERSION=sha-${{ steps.sha.outputs.short }}
-            COMMIT=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: pull image
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: docker pull "$IMAGE"
       - name: ci channel and webhook
         if: steps.secrets.outputs.skip != 'true'
         id: infra
