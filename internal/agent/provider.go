@@ -51,7 +51,7 @@ func (g *FantasyGenerator) SetBackoff(d time.Duration) { g.backoff = d }
 
 // Generate implements Generator.
 func (g *FantasyGenerator) Generate(ctx context.Context, system, user string) (string, error) {
-	out, err := g.Complete(ctx, Completion{System: system, Messages: []fantasy.Message{fantasy.NewSystemMessage(system), fantasy.NewUserMessage(user)}})
+	out, err := g.Complete(ctx, Completion{System: system, Messages: []fantasy.Message{fantasy.NewUserMessage(user)}})
 	return out.Text, err
 }
 
