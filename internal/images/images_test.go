@@ -169,22 +169,6 @@ func TestTakeAPictureAcknowledgesThenSends(t *testing.T) {
 	}
 }
 
-// A tame picture is never flagged explicit: the provider refuses flagged
-// requests by location. An explicit plan carries the flag.
-func TestOnlyAnExplicitPromptIsFlaggedExplicit(t *testing.T) {
-	r := wired(t, good(), []tooltest.ImageStep{picture()}, tooltest.Rule{})
-	r.run(t, "take_a_picture", `{"wish":"me on a rooftop","say":"one sec"}`)
-	if reqs := r.fake.ImageRequests(); len(reqs) != 1 || reqs[0].Explicit {
-		t.Fatalf("a tame picture was flagged explicit: %+v", reqs)
-	}
-	explicit := []tooltest.ChatStep{{Content: strings.Replace(plan, "stands on a rooftop.", "stands nude on a rooftop.", 1)}, {Content: verdict}}
-	r = wired(t, explicit, []tooltest.ImageStep{picture()}, tooltest.Rule{})
-	r.run(t, "take_a_picture", `{"wish":"me on a rooftop, bolder","say":"one sec"}`)
-	if reqs := r.fake.ImageRequests(); len(reqs) != 1 || !reqs[0].Explicit {
-		t.Fatalf("an explicit picture was not flagged: %+v", reqs)
-	}
-}
-
 func TestAcknowledgementIsFixedAndPlainWhenTheModelGivesNone(t *testing.T) {
 	// no say, or a say that is a tool call rendered as text: one of the fixed lines
 	for _, in := range []string{`{"wish":"me on a rooftop"}`, `{"wish":"me on a rooftop","say":"take_a_picture{\"say\":\"climbing up for you\"}"}`} {

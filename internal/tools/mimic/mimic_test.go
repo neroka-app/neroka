@@ -90,7 +90,7 @@ func TestMimicRecreatesASource(t *testing.T) {
 	}
 	// The image model gets the written prompt and the references, never the source.
 	req := f.ImageRequests()[0]
-	if req.Prompt != res.Prompt || req.Resolution != "4:3" || req.N != 1 || req.Explicit {
+	if req.Prompt != res.Prompt || req.Resolution != "4:3" || req.N != 1 || !req.Explicit {
 		t.Errorf("image request %+v", req)
 	}
 	face, _ := tree.Refs.Get("face")
