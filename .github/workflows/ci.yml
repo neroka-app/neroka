@@ -1,12 +1,11 @@
 # Unit tests, lint, build and a Docker build without push. Runs on every
-# push to main and every pull request; the job name `ci` is a required
-# status check.
+# pull request, and on main as the first job of the Docker pipeline
+# (workflow_call). The job name `ci` is a required status check.
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

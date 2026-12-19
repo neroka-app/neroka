@@ -1,18 +1,22 @@
-# Builds the image with docker/metadata-action tags and labels and publishes
-# it after CI is green on main. The job name is `image`.
+# One pipeline: ci (the CI workflow), then integration (the Integration
+# workflow), then the image. It runs on every push to main, every Sunday
+# 04:00 UTC as a rebuild of the default branch, and on demand. The job names
+# `ci`, `integration` and `image` are the required status checks; the same
+# `ci` and `integration` also run on pull requests through their own
+# workflows.
 #
-# Tags: `main` on the default branch (what the server's Compose file and
-# Watchtower watch), `sha-<short commit>`, `latest` on the default branch,
-# `pr-<number>` on pull requests (built, never pushed without registry
-# credentials, so never from a fork), `v<version>` on release tags.
+# Tags and labels come from docker/metadata-action: `main` on the default
+# branch (what the server's Compose file and Watchtower watch), `sha-<short
+# commit>`, `latest` on the default branch, `pr-<number>` on pull requests
+# (built, never pushed), `v<version>` on release tags, and the build date
+# (`YYYYMMDD`) so a scheduled rebuild is recognisable.
 name: Docker
 
 on:
-  workflow_run:
-    workflows: ["CI"]
+  push:
     branches: [main]
-    types: [completed]
-  pull_request:
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -22,24 +26,28 @@ env:
   IMAGE: neroka/neroka
 
 jobs:
+  ci:
+    name: ci
+    uses: ./.github/workflows/ci.yml
+
+  integration:
+    name: integration
+    needs: ci
+    uses: ./.github/workflows/integration.yml
+
   image:
     name: image
-    # only a successful CI run on main publishes
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: [ci, integration]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: required secrets
-        if: ${{ github.event_name != 'pull_request' }}
         run: |
           test -n "${{ vars.DOCKER_USERNAME }}" || { echo "::error::variable DOCKER_USERNAME is not set"; exit 1; }
           test -n "${{ secrets.DOCKER_PASSWORD }}" || { echo "::error::secret DOCKER_PASSWORD is not set"; exit 1; }
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: ${{ github.event_name != 'pull_request' }}
         with:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
@@ -53,17 +61,29 @@ jobs:
             type=ref,event=pr
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
+            type=schedule,pattern={{date 'YYYYMMDD'}}
             type=semver,pattern={{version}}
+      - name: build date
+        id: build
+        env:
+          LABELS: ${{ steps.meta.outputs.labels }}
+        run: |
+          created="$(grep '^org.opencontainers.image.created=' <<< "$LABELS" | cut -d= -f2-)"
+          test -n "$created" || created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "date=$created" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          # a scheduled or manual rebuild re-pulls the Go builder and the
+          # Alpine base; a push reuses the cached layers
+          pull: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ github.event.workflow_run.head_sha && 'main' || github.ref_name }}
-            COMMIT=${{ github.event.workflow_run.head_sha || github.sha }}
-            DATE=${{ github.event.workflow_run.head_commit.committer.date || github.event.head_commit.committer.date }}
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.build.outputs.date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

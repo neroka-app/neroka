@@ -123,7 +123,7 @@ func buildService(ctx context.Context, cfg config.Config, log *slog.Logger) (*se
 	}
 	engine := &agent.Engine{System: seed.Text, Generator: generator, Policy: policy.NewLists(), Log: log}
 
-	client, err := discord.New(cfg, engine, log, version, commit, seed.Source)
+	client, err := discord.New(cfg, engine, log, version, commit, date, seed.Source)
 	if err != nil {
 		return nil, fmt.Errorf("build discord client: %w", err)
 	}

@@ -244,7 +244,7 @@ func TestGatewayReconnectKeepsRoutingRules(t *testing.T) {
 		Channels:     map[snowflake.ID]struct{}{channelID: {}},
 		OpsChannel:   opsChannel,
 	}
-	client, err := discord.New(cfg, engine, slog.New(slog.DiscardHandler), "1.2.3", "0123456789", "embedded",
+	client, err := discord.New(cfg, engine, slog.New(slog.DiscardHandler), "1.2.3", "0123456789", "2026-12-21T04:00:11Z", "embedded",
 		bot.WithRestClientConfigOpts(rest.WithURL(f.URL)),
 		bot.WithGatewayConfigOpts(gateway.WithCompression(gateway.CompressionNone)))
 	if err != nil {
@@ -285,7 +285,7 @@ func TestGatewayReconnectKeepsRoutingRules(t *testing.T) {
 	// one start-up notice, then one reply per served message; her own
 	// message, the other guild and the other bot are ignored, before and
 	// after the drop
-	want := []string{"neroka 1.2.3 (0123456) online, embedded persona", "hi", "hi", "hi"}
+	want := []string{"neroka 1.2.3 (0123456) built 2026-12-21 online, embedded persona", "hi", "hi", "hi"}
 	if strings.Join(got.replies, "\n") != strings.Join(want, "\n") {
 		t.Errorf("replies: %q, want %q", got.replies, want)
 	}

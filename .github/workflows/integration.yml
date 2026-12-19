@@ -1,6 +1,7 @@
-# Real-Discord integration tests against the freshly built image, run inside
-# the runner: on pull requests the image is only built and run; on main the
-# same job runs next to the image publish. The job name is `integration`.
+# Real-Discord integration tests against the image built inside the runner,
+# never pushed from here. Runs on every pull request and on main as the
+# second job of the Docker pipeline (workflow_call). The job name is
+# `integration`.
 #
 # Secrets are only available to branches of this repository. A pull request
 # from a fork fails with a clear message instead of running half a suite.
@@ -11,17 +12,12 @@
 name: Integration
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
-concurrency:
-  group: integration-${{ github.ref }}
-  cancel-in-progress: false
 
 env:
   IMAGE: neroka/neroka:ci

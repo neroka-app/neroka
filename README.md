@@ -68,7 +68,7 @@ required variable fails at start with a message that names it.
 | `NEROKA_BASE_URL`       | no       | `https://api.z.ai/api/paas/v4`   | OpenAI-compatible base URL |
 | `NEROKA_MODEL`          | no       | `glm-5.4`                        | Model name |
 | `NEROKA_CHANNELS`       | no       | empty: every text channel of the allowed guilds | Comma-separated channel ids, a narrowing inside the allowed guilds |
-| `NEROKA_OPS_CHANNEL`    | no       | none                             | Channel id for the one-line start-up notice, posted once per process start. Never a persona channel |
+| `NEROKA_OPS_CHANNEL`    | no       | none                             | Channel id for the one-line start-up notice (`neroka <version> (<commit>) built <date> online, <persona> persona`), posted once per process start after the first gateway connection, never on a reconnect. Never a persona channel |
 | `NEROKA_DATA_DIR`       | no       | `./data` (`/data` in the image)  | Data directory; `<data dir>/persona/system.md` overrides the embedded seed without a rebuild |
 | `NEROKA_LISTEN_ADDR`    | no       | `127.0.0.1:8080` (`0.0.0.0:8080` in the image) | Health endpoint |
 | `NEROKA_LOG_LEVEL`      | no       | `info`                           | `debug`, `info`, `warn`, `error` |
@@ -136,25 +136,51 @@ env file (`./.env` by default, `NEROKA_ENV_FILE` to change it):
                        # NEROKA_INTEGRATION_TOKEN, NEROKA_INTEGRATION_WEBHOOK_URL
                        # and NEROKA_INTEGRATION_CHANNEL_ID
 
-Work happens through pull requests. Every workflow runs on `pull_request`
-as well as on pushes to `main`, with stable job names that become required
-status checks: `ci` (gofmt, vet, golangci-lint, tests, build, Docker
-build), `integration` (real Discord, against the image built in the
-runner), and `image` (amd64 and arm64; on `main` it is pushed after CI as
-`neroka/neroka:main`, `:latest` and `:sha-<short commit>`, with OCI
-labels from docker/metadata-action; on pull requests it is only built as
-`:pr-<number>`). With the checks green a pull request auto-merges; a
-deploy follows the image on `main`.
+Work happens through pull requests. Every check runs on `pull_request` as
+well as on `main`, with stable job names that become required status
+checks:
 
-Secrets and variables the workflows use: `DISCORD_BOT_TOKEN` and `ZAI_API_KEY` (secrets) and, for
-the image push, `DOCKER_PASSWORD` (secret) and `DOCKER_USERNAME`
-(variable). The integration job creates its own test setup per run
-through the Discord API: the `ci-tests` channel is found or created and
-a webhook is created for the run and deleted afterwards; nothing is
-stored in the repository. The
-integration job needs the repository secrets, so a pull request from a
-fork fails with a clear message instead of running half a suite; nothing
-uses `pull_request_target`.
+- `ci` ([ci.yml](.github/workflows/ci.yml)): gofmt, vet, golangci-lint,
+  tests with the race detector, build, Docker build without push.
+- `integration` ([integration.yml](.github/workflows/integration.yml)):
+  real Discord, against the image built inside the runner. The job finds or
+  creates the `ci-tests` channel in the test guild through the Discord API,
+  creates a webhook for the run, posts four probes and deletes the webhook
+  in an `always` step.
+- `image` ([docker.yml](.github/workflows/docker.yml)): the one pipeline.
+  It runs on every push to `main`, every Sunday 04:00 UTC and on demand,
+  as `ci` -> `integration` -> `image`: build for amd64 and arm64 with
+  `docker/metadata-action` tags and OCI labels, pushed after both pass.
+
+With the checks green a pull request auto-merges (auto-merge is not enabled
+yet; until then green pull requests are merged by hand); the server deploys
+the `main` tag through Watchtower.
+
+Tags: `main` and `latest` on the default branch, `sha-<short commit>`, the
+build date (`20261221`) so a scheduled rebuild is recognisable,
+`v<version>` on release tags, and `pr-<number>` for pull requests (built
+only, never pushed). The image carries the OCI labels `source`, `revision`
+and `created`; `created` is also embedded in the binary and shown by
+`neroka version` and in the start-up notice
+(`neroka <version> (<commit>) built <YYYY-MM-DD> online`).
+
+Secrets and variables the workflows use: `DISCORD_BOT_TOKEN` and
+`ZAI_API_KEY` (secrets) and, for the image push, `DOCKER_PASSWORD`
+(secret) and `DOCKER_USERNAME` (variable). The integration job creates
+its own test setup per run; nothing is stored in the repository. A pull
+request from a fork fails with a clear message instead of running half a
+suite; nothing of Neroka's own workflows uses `pull_request_target`.
+
+### Scheduled rebuild
+
+The Sunday pipeline rebuilds `main` from the default branch with
+`pull: true`. A rebuild refreshes the Alpine base image (`alpine:3.23`),
+the Go builder image (`golang:1.27-alpine`) and the binary's build date,
+so `neroka/neroka:main` gets a new digest and the server's Watchtower
+restarts on it. It does not refresh Go modules, action SHAs or the
+Watchtower version: those move only through the weekly grouped pull
+requests of [Dependabot](.github/dependabot.yml) (`gomod`, `github-actions`
+and `docker`), which run the same checks.
 
 ## Known issues
 

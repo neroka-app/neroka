@@ -52,7 +52,7 @@ type Client struct {
 // (tests point the REST client and the gateway at fakes). It opens no
 // connection and never touches presence, status, avatar or username: another
 // runtime shares this bot token.
-func New(cfg config.Config, responder Responder, log *slog.Logger, version, commit, personaSource string, opts ...bot.ConfigOpt) (*Client, error) {
+func New(cfg config.Config, responder Responder, log *slog.Logger, version, commit, buildDate, personaSource string, opts ...bot.ConfigOpt) (*Client, error) {
 	router := &Router{
 		Guilds:    cfg.Guilds,
 		Channels:  cfg.Channels,
@@ -80,6 +80,7 @@ func New(cfg config.Config, responder Responder, log *slog.Logger, version, comm
 		OpsChannel:    cfg.OpsChannel,
 		Version:       version,
 		Commit:        commit,
+		Built:         buildDate,
 		PersonaSource: personaSource,
 		Log:           log,
 	}}, nil
@@ -118,13 +119,19 @@ type StartupNotice struct {
 	OpsChannel    snowflake.ID
 	Version       string
 	Commit        string
+	Built         string // build time as passed to -ldflags (RFC 3339)
 	PersonaSource string
 	Log           *slog.Logger
 	posted        bool
 }
 
-// shortCommit is the length of the commit hash in the notice.
-const shortCommit = 7
+// Notice format: neroka <version> (<short commit>) built <YYYY-MM-DD> online,
+// <persona source> persona. shortCommit is the length of the commit hash,
+// dayLength the length of the date.
+const (
+	shortCommit = 7
+	dayLength   = 10
+)
 
 // Post sends the notice once. It does nothing when no ops channel is set or
 // when the ops channel is one of the persona channels (including the
@@ -143,7 +150,7 @@ func (n *StartupNotice) Post(ctx context.Context) {
 		commit = commit[:shortCommit]
 	}
 	_, err := n.Sender.CreateMessage(ctx, n.OpsChannel, discord.MessageCreate{
-		Content:         fmt.Sprintf("neroka %s (%s) online, %s persona", n.Version, commit, n.PersonaSource),
+		Content:         fmt.Sprintf("neroka %s (%s) built %s online, %s persona", n.Version, commit, buildDay(n.Built), n.PersonaSource),
 		AllowedMentions: &noMentions,
 	})
 	if err != nil {
@@ -151,4 +158,12 @@ func (n *StartupNotice) Post(ctx context.Context) {
 		return
 	}
 	n.Log.Info("start-up notice posted", "channel_id", n.OpsChannel.String())
+}
+
+// buildDay reduces a build time to YYYY-MM-DD; anything else is shown as is.
+func buildDay(built string) string {
+	if len(built) > dayLength {
+		return built[:dayLength]
+	}
+	return built
 }

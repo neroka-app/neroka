@@ -18,7 +18,7 @@ var opsChannel = snowflake.ID(200)
 func notice(sender *fakeSender, channels map[snowflake.ID]struct{}, ops snowflake.ID) *discord.StartupNotice {
 	return &discord.StartupNotice{
 		Sender: sender, Channels: channels, OpsChannel: ops,
-		Version: "1.2.3", Commit: "0123456789abcdef", PersonaSource: "embedded",
+		Version: "1.2.3", Commit: "0123456789abcdef", Built: "2026-12-21T04:00:11Z", PersonaSource: "embedded",
 		Log: slog.New(slog.DiscardHandler),
 	}
 }
@@ -36,7 +36,7 @@ func TestStartupNoticePostedExactlyOnce(t *testing.T) {
 	if m.Channel != opsChannel {
 		t.Errorf("notice in channel %d, want the ops channel %d", m.Channel, opsChannel)
 	}
-	want := "neroka 1.2.3 (0123456) online, embedded persona"
+	want := "neroka 1.2.3 (0123456) built 2026-12-21 online, embedded persona"
 	if m.Content != want {
 		t.Errorf("notice: %q, want %q", m.Content, want)
 	}
@@ -84,6 +84,27 @@ func TestStartupNoticeFailureIsLoggedNotFatal(t *testing.T) {
 	n.Post(context.Background())
 	if got := sender.messages(); len(got) != 0 {
 		t.Errorf("unexpected delivery: %+v", got)
+	}
+}
+
+func TestStartupNoticeFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, commit, built, source, want string
+	}{
+		{"full build time", "1.2.3", "0123456789abcdef", "2026-12-21T04:00:11Z", "embedded", "neroka 1.2.3 (0123456) built 2026-12-21 online, embedded persona"},
+		{"short commit and dev defaults", "dev", "none", "unknown", "/data/persona/system.md", "neroka dev (none) built unknown online, /data/persona/system.md persona"},
+		{"empty build time", "1.0.0", "abc", "", "embedded", "neroka 1.0.0 (abc) built  online, embedded persona"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeSender{}
+			n := notice(sender, map[snowflake.ID]struct{}{channelID: {}}, opsChannel)
+			n.Version, n.Commit, n.Built, n.PersonaSource = tc.version, tc.commit, tc.built, tc.source
+			n.Post(context.Background())
+			msgs := sender.messages()
+			if len(msgs) != 1 || msgs[0].Content != tc.want {
+				t.Errorf("notice: %+v, want %q", msgs, tc.want)
+			}
+		})
 	}
 }
 
