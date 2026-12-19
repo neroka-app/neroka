@@ -1,6 +1,7 @@
 /bin/
 /neroka
 /data/
+/assets/
 .env
 *.test
 coverage.out
