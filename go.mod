@@ -1,6 +1,6 @@
 module github.com/neroka-app/neroka
 
-go 1.27.5
+go 1.27.4
 
 require (
 	charm.land/fantasy v0.48.2
