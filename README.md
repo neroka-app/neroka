@@ -46,7 +46,10 @@ repository [`neroka-app/harness`](https://github.com/neroka-app/harness).
    answer is split at blank lines into up to three messages of at most
    2000 characters. Hangul triggers one regeneration with a reminder; if
    it remains, the answer is sent anyway and logged.
-6. Whatever breaks, she says so: a provider filter or an error that
+6. Before the call, the conversation window: the channel's last 100
+   messages are read through Discord and become turns before the new
+   message (see Context).
+7. Whatever breaks, she says so: a provider filter or an error that
    remains after retries turns into exactly one plain line in her voice,
    never silence.
 
@@ -72,6 +75,9 @@ required variable fails at start with a message that names it.
 | `NEROKA_BASE_URL`       | no       | `https://api.z.ai/api/paas/v4`   | OpenAI-compatible base URL |
 | `NEROKA_MODEL`          | no       | `glm-5.4`                        | Model name |
 | `NEROKA_CHANNELS`       | no       | empty: every text channel of the allowed guilds | Comma-separated channel ids, a narrowing inside the allowed guilds |
+| `NEROKA_CONTEXT_MESSAGES` | no | `40` | Messages in the conversation window; 0 turns it off |
+| `NEROKA_CONTEXT_MAX_CHARS` | no | `6000` | Character cap of the window, oldest turns dropped first |
+| `NEROKA_PERSONA` | no | `seed` | Name of an embedded prompt (`seed.md` today) |
 | `NEROKA_OPS_CHANNEL`    | no       | none                             | Channel id for the one-line start-up notice (`neroka <version> (<commit>) built <date> online, <persona> persona`), posted once per process start after the first gateway connection, never on a reconnect. Never a persona channel |
 | `NEROKA_DATA_DIR`       | no       | `./data` (`/data` in the image)  | Data directory; `<data dir>/persona/system.md` overrides the embedded seed without a rebuild |
 | `NEROKA_LISTEN_ADDR`    | no       | `127.0.0.1:8080` (`0.0.0.0:8080` in the image) | Health endpoint |
@@ -81,12 +87,52 @@ The service never sets presence, custom status, avatar or username: another
 runtime shares the bot token and owns what it shows. Typing indicators are
 fine, and only inside allowed channels.
 
+## Context
+
+She always gets some context and can look further back herself.
+
+- **Window.** On every message in an allowed channel the service reads the
+  channel's recent messages (one REST call, `limit=100`) and builds the
+  prompt as: system prompt, then the conversation, then the new message.
+  Every human or webhook message is one user turn with the author's
+  display name; her own previous messages are assistant turns; consecutive
+  messages by the same author are merged into one turn; attachments appear
+  as `[attachment: name]` and are never opened; other bots' messages are
+  left out. `NEROKA_CONTEXT_MESSAGES` (default 40, 0 turns it off) bounds
+  the window, `NEROKA_CONTEXT_MAX_CHARS` (default 6000) drops the oldest
+  turns first.
+- **Anchor rule.** A window of "the newest N messages" changes its first
+  token on every turn and would miss the provider's prompt cache. So the
+  window starts at an anchor message and runs to the newest; the anchor
+  moves forward only when the window has grown past twice N, and then
+  jumps so that N messages remain. The anchors live in memory per channel;
+  after a restart the window is simply the newest N. Nothing volatile (no
+  clock, no counter) goes into the system prompt, so between two turns in
+  a channel the rendered conversation is byte-identical up to the new
+  message.
+- **Channel tool.** `read_earlier_messages` reads earlier messages of the
+  current channel only (parameters `before`, the id of the oldest message
+  she can see, and `limit`, default 30, at most 50). There is no channel
+  parameter, so she cannot read other channels or guilds. At most two calls
+  per turn; the results count toward the per-turn character cap. The system
+  prompt says: use it only when the visible conversation is not enough,
+  never for small talk.
+- **Restart.** After a restart or redeploy she still knows the current
+  conversation, because the window is read from Discord.
+- **Log.** The per-turn line carries `window_messages`, `window_chars`,
+  `tool_calls` and `cached_prompt_tokens` (when the provider reports it).
+- **Measurement.** `go run ./scripts/cacheprobe` (needs
+  `NEROKA_ZAI_API_KEY`) calls the real provider twice with an identical
+  prefix, with and without a lookup in between, and prints the cached
+  token counts and latency.
+
 ## Persona
 
-`internal/persona/seed.md` is embedded with `go:embed`. If
-`<data dir>/persona/system.md` exists and is not blank, it replaces the
-seed at start; the log line `persona loaded` says which one is active, and
-`neroka version` prints it.
+Every `.md` file under `internal/persona/` is embedded with `go:embed`.
+`NEROKA_PERSONA` (default `seed`) picks one by name; a wrong name fails at
+start with the available names. If `<data dir>/persona/system.md` exists
+and is not blank, it overrides everything; the log line `persona loaded`
+says which prompt is active, and `neroka version` prints it.
 
 A scheduled smoke test writes to her once an hour through a webhook in a
 `smoke` channel. The service treats that channel like any other. When

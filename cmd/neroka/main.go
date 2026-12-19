@@ -111,7 +111,7 @@ func buildService(ctx context.Context, cfg config.Config, log *slog.Logger) (*se
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
-	seed, err := persona.Load(cfg.DataDir)
+	seed, err := persona.Load(cfg.DataDir, cfg.Persona)
 	if err != nil {
 		return nil, err
 	}
@@ -121,12 +121,17 @@ func buildService(ctx context.Context, cfg config.Config, log *slog.Logger) (*se
 	if err != nil {
 		return nil, err
 	}
-	engine := &agent.Engine{System: seed.Text, Generator: generator, Policy: policy.NewLists(), Log: log}
-
-	client, err := discord.New(cfg, engine, log, version, commit, date, seed.Source)
+	client, err := discord.New(cfg, nil, log, version, commit, date, seed.Source)
 	if err != nil {
 		return nil, fmt.Errorf("build discord client: %w", err)
 	}
+	engine := &agent.Engine{
+		System: seed.Text, Generator: generator, Policy: policy.NewLists(), Log: log,
+		Store:   discord.NewChannelStore(client),
+		Builder: agent.NewWindowBuilder(cfg.Context),
+	}
+	client.SetResponder(engine)
+
 	healthSrv := health.New(cfg.ListenAddr, health.Build{Version: version, Commit: commit, Date: date}, client.GatewayState, log)
 	healthDone, err := healthSrv.Start(ctx)
 	if err != nil {
@@ -146,7 +151,7 @@ func printVersion(_ context.Context, _ *cli.Command) error {
 	if dataDir == "" {
 		dataDir = config.DefaultDataDir
 	}
-	seed, err := persona.Load(dataDir)
+	seed, err := persona.Load(dataDir, config.DefaultPersona)
 	if err != nil {
 		fmt.Printf("persona seed : error: %v\n", err)
 	} else {

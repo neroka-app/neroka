@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/neroka-app/neroka/internal/window"
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
@@ -17,15 +20,18 @@ const (
 	// EnvDiscordToken holds the Discord bot token. Required.
 	EnvDiscordToken = "NEROKA_DISCORD_TOKEN" //nolint:gosec // names an environment variable; the value is never in the binary
 	// EnvZAIKey holds the z.ai API key. Required.
-	EnvZAIKey     = "NEROKA_ZAI_API_KEY"
-	EnvBaseURL    = "NEROKA_BASE_URL"
-	EnvModel      = "NEROKA_MODEL"
-	EnvGuilds     = "NEROKA_GUILDS" // required for the service: fail closed
-	EnvChannels   = "NEROKA_CHANNELS"
-	EnvOpsChannel = "NEROKA_OPS_CHANNEL"
-	EnvDataDir    = "NEROKA_DATA_DIR"
-	EnvListenAddr = "NEROKA_LISTEN_ADDR"
-	EnvLogLevel   = "NEROKA_LOG_LEVEL"
+	EnvZAIKey       = "NEROKA_ZAI_API_KEY"
+	EnvBaseURL      = "NEROKA_BASE_URL"
+	EnvModel        = "NEROKA_MODEL"
+	EnvGuilds       = "NEROKA_GUILDS" // required for the service: fail closed
+	EnvChannels     = "NEROKA_CHANNELS"
+	EnvOpsChannel   = "NEROKA_OPS_CHANNEL"
+	EnvContextMsgs  = "NEROKA_CONTEXT_MESSAGES"
+	EnvContextChars = "NEROKA_CONTEXT_MAX_CHARS"
+	EnvPersona      = "NEROKA_PERSONA"
+	EnvDataDir      = "NEROKA_DATA_DIR"
+	EnvListenAddr   = "NEROKA_LISTEN_ADDR"
+	EnvLogLevel     = "NEROKA_LOG_LEVEL"
 )
 
 // Defaults for the optional variables.
@@ -35,6 +41,7 @@ const (
 	DefaultDataDir    = "./data"
 	DefaultListenAddr = "127.0.0.1:8080"
 	DefaultLogLevel   = "info"
+	DefaultPersona    = "seed"
 )
 
 // Config is the complete service configuration.
@@ -49,6 +56,8 @@ type Config struct {
 	DataDir      string
 	ListenAddr   string
 	LogLevel     slog.Level
+	Context      window.Config
+	Persona      string // an embedded prompt under persona/, without .md
 }
 
 // FromEnv reads the configuration from the process environment.
@@ -72,6 +81,12 @@ func FromEnv() (Config, error) {
 	}
 	if cfg.Channels, err = ParseIDs(os.Getenv(EnvChannels)); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", EnvChannels, err))
+	}
+	if cfg.Context, err = parseContext(); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.Persona = env(EnvPersona, DefaultPersona); strings.ContainsAny(cfg.Persona, "/\\") || strings.HasSuffix(cfg.Persona, ".md") {
+		errs = append(errs, fmt.Errorf("%s: %q must be a prompt name without a path or .md", EnvPersona, cfg.Persona))
 	}
 	if raw := os.Getenv(EnvOpsChannel); raw != "" {
 		if cfg.OpsChannel, err = snowflake.Parse(raw); err != nil {
@@ -133,6 +148,20 @@ func (c Config) NewLogger() *slog.Logger {
 }
 
 // errText renders a nil error as "not set".
+// parseContext reads the conversation window bounds.
+func parseContext() (window.Config, error) {
+	var limits window.Config
+	var errs []error
+	var err error
+	if limits.Messages, err = strconv.Atoi(env(EnvContextMsgs, strconv.Itoa(window.DefaultMessages))); err != nil || limits.Messages < 0 {
+		errs = append(errs, fmt.Errorf("%s: want a number of messages of 0 or more: %v", EnvContextMsgs, errText(err)))
+	}
+	if limits.MaxChars, err = strconv.Atoi(env(EnvContextChars, strconv.Itoa(window.DefaultMaxChars))); err != nil || limits.MaxChars < 1 {
+		errs = append(errs, fmt.Errorf("%s: want a positive number of characters: %v", EnvContextChars, errText(err)))
+	}
+	return limits, errors.Join(errs...)
+}
+
 func errText(err error) string {
 	if err == nil {
 		return "not set"

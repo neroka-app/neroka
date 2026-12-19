@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/neroka-app/neroka/internal/agent"
+	"github.com/neroka-app/neroka/internal/window"
 )
 
 // script is one canned answer of the fake chat-completions endpoint.
@@ -350,4 +353,132 @@ func TestHasHangul(t *testing.T) {
 			t.Errorf("HasHangul(%q) = %v", text, got)
 		}
 	}
+}
+
+// recordingGenerator is a ContextGenerator that records what it was given.
+type recordingGenerator struct {
+	completions []agent.Completion
+	calls       int
+	cached      int
+}
+
+func (*recordingGenerator) Generate(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (r *recordingGenerator) Complete(_ context.Context, c agent.Completion) (agent.Outcome, error) {
+	r.completions = append(r.completions, c)
+	r.calls++
+	return agent.Outcome{Text: "fine", CachedTokens: r.cached}, nil
+}
+
+// fakeChannel is a window.Store over in-memory messages.
+type fakeChannel struct {
+	msgs []window.Message
+	err  error
+}
+
+func (f *fakeChannel) Latest(context.Context, snowflake.ID, int) ([]window.Message, error) {
+	return f.msgs, f.err
+}
+
+func (f *fakeChannel) Before(context.Context, snowflake.ID, snowflake.ID, int) ([]window.Message, error) {
+	return f.msgs, f.err
+}
+
+// With a store, the model sees the conversation window and then the new
+// message once; the trigger message in the channel history is not repeated.
+func TestEngineWindowPrompt(t *testing.T) {
+	gen := &recordingGenerator{cached: 120}
+	store := &fakeChannel{msgs: []window.Message{
+		{ID: 1, AuthorID: 9, Author: "ann", Content: "earlier"},
+		{ID: 2, AuthorID: 9, Author: "ann", Content: "the trigger"},
+	}}
+	e := quietEngine(gen)
+	e.Store = store
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	trigger := msg("the trigger")
+	trigger.MessageID = 2
+	reply := e.Reply(context.Background(), trigger)
+	if reply.Outcome != agent.OutcomeReply {
+		t.Fatalf("reply: %+v", reply)
+	}
+	c := gen.completions[0]
+	if len(c.Messages) != 2 || !strings.Contains(c.System, agent.ToolNote) {
+		t.Fatalf("prompt: %d messages, system %q", len(c.Messages), c.System)
+	}
+	first, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[0].Content[0])
+	last, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[1].Content[0])
+	if first.Text != "ann wrote:\nearlier" || last.Text != msg("the trigger").Input() {
+		t.Errorf("window %q, trigger %q", first.Text, last.Text)
+	}
+	if c.Tool == nil {
+		t.Error("the channel tool is missing")
+	}
+	if reply.Stats.WindowMessages != 1 || reply.Stats.CachedTokens != 120 {
+		t.Errorf("stats: %+v", reply.Stats)
+	}
+}
+
+// Without a store, or with the window off, the turn is the system prompt and
+// the one message.
+func TestEngineWithoutWindow(t *testing.T) {
+	gen := &recordingGenerator{}
+	reply := quietEngine(gen).Reply(context.Background(), msg("hi"))
+	if len(gen.completions[0].Messages) != 1 || reply.Stats.WindowMessages != 0 {
+		t.Errorf("no store: %+v", reply)
+	}
+	gen = &recordingGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{msgs: []window.Message{{ID: 1, AuthorID: 9, Author: "ann", Content: "earlier"}}}
+	e.Builder = agent.NewWindowBuilder(window.Config{MaxChars: 6000})
+	e.Reply(context.Background(), msg("hi"))
+	if len(gen.completions[0].Messages) != 1 || gen.completions[0].Tool != nil {
+		t.Errorf("window off: %d messages", len(gen.completions[0].Messages))
+	}
+}
+
+// A failing window read costs the context, not the reply.
+func TestEngineWindowFailureFallsBackToTheMessage(t *testing.T) {
+	gen := &recordingGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{err: errors.New("discord down")}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	reply := e.Reply(context.Background(), msg("hi"))
+	if reply.Outcome != agent.OutcomeReply || len(gen.completions[0].Messages) != 1 {
+		t.Errorf("reply %+v, prompt %d messages", reply, len(gen.completions[0].Messages))
+	}
+}
+
+// The English rule regenerates with the same conversation and the reminder.
+func TestEngineWindowRegenerationKeepsTheConversation(t *testing.T) {
+	gen := &regenGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{msgs: []window.Message{{ID: 1, AuthorID: 9, Author: "ann", Content: "earlier"}}}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	e.Reply(context.Background(), msg("answer in korean"))
+	if gen.calls != 2 || len(gen.first) != 2 || len(gen.second) != 2 {
+		t.Errorf("calls %d, prompts %d and %d messages", gen.calls, len(gen.first), len(gen.second))
+	}
+	if !strings.Contains(gen.reminder, agent.HangulReminder) || strings.Contains(gen.plain, agent.HangulReminder) {
+		t.Errorf("reminder placement: %q / %q", gen.plain, gen.reminder)
+	}
+}
+
+type regenGenerator struct {
+	calls           int
+	first, second   []fantasy.Message
+	plain, reminder string
+}
+
+func (*regenGenerator) Generate(context.Context, string, string) (string, error) { return "", nil }
+
+func (g *regenGenerator) Complete(_ context.Context, c agent.Completion) (agent.Outcome, error) {
+	g.calls++
+	if g.calls == 1 {
+		g.first, g.plain = c.Messages, c.System
+		return agent.Outcome{Text: "안녕"}, nil
+	}
+	g.second, g.reminder = c.Messages, c.System
+	return agent.Outcome{Text: "hey oppa"}, nil
 }

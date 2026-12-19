@@ -5,10 +5,14 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
+	"charm.land/fantasy"
 	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/neroka-app/neroka/internal/window"
 )
 
 // Request is one inbound message.
@@ -39,6 +43,15 @@ type Reply struct {
 	Messages []string // plain channel messages, in order
 	Outcome  string   // OutcomeReply, OutcomePolicy, OutcomeBlocked or OutcomeFailed
 	Reason   string   // why the model was not or could not be used
+	Stats    Stats    // what the model saw and did
+}
+
+// Stats is the per-turn measurement that ends in the structured log line.
+type Stats struct {
+	WindowMessages int
+	WindowChars    int
+	ToolCalls      int
+	CachedTokens   int // cached prompt tokens, when the provider reports them
 }
 
 // Turn outcomes.
@@ -73,6 +86,31 @@ type Generator interface {
 	Generate(ctx context.Context, system, user string) (string, error)
 }
 
+// Completion is one provider call: the system prompt, the conversation, and
+// the optional tool of the channel.
+type Completion struct {
+	System   string
+	Messages []fantasy.Message
+	Tool     fantasy.AgentTool // nil: no tool
+}
+
+// Outcome is a provider answer with its measurements.
+type Outcome struct {
+	Text         string
+	ToolCalls    int
+	CachedTokens int
+}
+
+// ContextGenerator is a Generator that takes a whole conversation. The
+// engine uses it when present and falls back to Generate otherwise.
+type ContextGenerator interface {
+	Complete(ctx context.Context, c Completion) (Outcome, error)
+}
+
+// ToolNote is appended to the system prompt when the channel tool exists.
+// It is static: nothing volatile goes into the system prompt.
+const ToolNote = "You can call read_earlier_messages to read earlier messages of this Discord channel. Use it only when the visible conversation is not enough; never for small talk."
+
 // HangulReminder is appended to the system prompt for the one regeneration.
 const HangulReminder = "The previous answer contained Korean. Write in English only; \"oppa\" is the only Korean word you use."
 
@@ -82,6 +120,10 @@ type Engine struct {
 	Generator Generator
 	Policy    Policy
 	Log       *slog.Logger
+	// Store and Builder turn the conversation window on: every turn reads
+	// the channel's recent messages and offers the channel tool.
+	Store   window.Store
+	Builder *window.Builder
 }
 
 // Reply runs one turn: policy, model, English check, outbound rules. It
@@ -93,7 +135,7 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 			return Reply{Messages: []string{RefusalPolicy}, Outcome: OutcomePolicy, Reason: d.Reason}
 		}
 	}
-	text, err := e.complete(ctx, msg)
+	text, stats, err := e.complete(ctx, msg)
 	if err != nil {
 		outcome, notice := OutcomeFailed, NoticeFailed
 		if errors.Is(err, ErrBlocked) {
@@ -109,25 +151,72 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		return Reply{Messages: []string{NoticeBlocked}, Outcome: OutcomeBlocked, Reason: reason}
 	}
 	e.log(msg, OutcomeReply, "")
-	return Reply{Messages: messages, Outcome: OutcomeReply}
+	return Reply{Messages: messages, Outcome: OutcomeReply, Stats: stats}
 }
 
 // complete calls the model and enforces the English rule: Hangul triggers
 // exactly one regeneration with a reminder; if Hangul remains, the answer is
 // sent anyway and logged.
-func (e *Engine) complete(ctx context.Context, msg Request) (string, error) {
-	text, err := e.Generator.Generate(ctx, e.System, msg.Input())
-	if err != nil || !HasHangul(text) {
-		return text, err
-	}
-	again, err := e.Generator.Generate(ctx, e.System+"\n\n"+HangulReminder, msg.Input())
+func (e *Engine) complete(ctx context.Context, msg Request) (string, Stats, error) {
+	var stats Stats
+	c, err := e.completion(ctx, msg, &stats)
 	if err != nil {
-		return "", err
+		e.log(msg, "window_failed", err.Error())
+		c = Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
 	}
-	if HasHangul(again) {
-		e.log(msg, "hangul_persisted", "answer still contains Hangul after one regeneration; sending it anyway")
+	answer, err := e.run(ctx, c, msg.Input(), &stats)
+	if err == nil && HasHangul(answer.Text) {
+		c.System += "\n\n" + HangulReminder
+		answer, err = e.run(ctx, c, msg.Input(), &stats)
+		if err == nil && HasHangul(answer.Text) {
+			e.log(msg, "hangul_persisted", "answer still contains Hangul after one regeneration; sending it anyway")
+		}
 	}
-	return again, nil
+	if err != nil {
+		return "", stats, err
+	}
+	return answer.Text, stats, nil
+}
+
+// run makes one provider call, through the context generator when the
+// generator is one, and folds its measurements into stats.
+func (e *Engine) run(ctx context.Context, c Completion, user string, stats *Stats) (Outcome, error) {
+	cg, ok := e.Generator.(ContextGenerator)
+	if !ok {
+		text, err := e.Generator.Generate(ctx, c.System, user)
+		return Outcome{Text: text}, err
+	}
+	out, err := cg.Complete(ctx, c)
+	stats.ToolCalls += out.ToolCalls
+	if out.CachedTokens > stats.CachedTokens {
+		stats.CachedTokens = out.CachedTokens
+	}
+	return out, err
+}
+
+// completion builds the provider call for a message: the conversation window
+// of its channel (when on), then the new message.
+func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Completion, error) {
+	c := Completion{System: e.System, Messages: []fantasy.Message{fantasy.NewUserMessage(msg.Input())}}
+	if e.Store == nil || e.Builder == nil || e.Builder.Config.Messages <= 0 {
+		return c, nil
+	}
+	latest, err := e.Store.Latest(ctx, msg.ChannelID, 100)
+	if err != nil {
+		return c, fmt.Errorf("read channel: %w", err)
+	}
+	before := latest[:0]
+	for _, m := range latest {
+		if m.ID < msg.MessageID { // the trigger message itself is not part of the window
+			before = append(before, m)
+		}
+	}
+	w := e.Builder.Build(msg.ChannelID, before)
+	stats.WindowMessages, stats.WindowChars = w.Messages, w.Chars
+	c.Messages = append(w.Prompt(), fantasy.NewUserMessage(msg.Input()))
+	c.System += "\n\n" + ToolNote
+	c.Tool = window.NewTool(e.Store, msg.ChannelID, &window.ToolState{})
+	return c, nil
 }
 
 func (e *Engine) log(msg Request, outcome, reason string) {
@@ -157,3 +246,8 @@ func HasHangul(s string) bool {
 // MaxAttempts is the number of provider attempts per completion: the first
 // try plus two retries.
 const MaxAttempts = 3
+
+// NewWindowBuilder returns the conversation window builder for the limits.
+func NewWindowBuilder(cfg window.Config) *window.Builder {
+	return window.New(cfg)
+}

@@ -2,11 +2,13 @@ package config_test
 
 import (
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/neroka-app/neroka/internal/config"
+	"github.com/neroka-app/neroka/internal/window"
 )
 
 func setenv(t *testing.T, key, value string) {
@@ -147,5 +149,39 @@ func TestFromEnvGuildsRequired(t *testing.T) {
 	_, err := config.FromEnv()
 	if err == nil || !contains(err.Error(), config.EnvGuilds) || !contains(err.Error(), "several guilds") {
 		t.Fatalf("want a clear error naming %s, got %v", config.EnvGuilds, err)
+	}
+}
+
+func TestContextAndPersonaDefaults(t *testing.T) {
+	setenv(t, config.EnvDiscordToken, "tok")
+	setenv(t, config.EnvZAIKey, "key")
+	setenv(t, config.EnvGuilds, "10")
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Context.Messages != window.DefaultMessages || cfg.Context.MaxChars != window.DefaultMaxChars || cfg.Persona != "seed" {
+		t.Errorf("defaults: %+v %q", cfg.Context, cfg.Persona)
+	}
+}
+
+func TestContextAndPersonaInvalidValues(t *testing.T) {
+	for _, tc := range []struct{ name, key, value, want string }{
+		{"negative messages", config.EnvContextMsgs, "-1", config.EnvContextMsgs},
+		{"zero chars", config.EnvContextChars, "0", config.EnvContextChars},
+		{"not a number", config.EnvContextChars, "many", config.EnvContextChars},
+		{"persona with path", config.EnvPersona, "persona/seed", config.EnvPersona},
+		{"persona with suffix", config.EnvPersona, "seed.md", config.EnvPersona},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setenv(t, config.EnvDiscordToken, "tok")
+			setenv(t, config.EnvZAIKey, "key")
+			setenv(t, config.EnvGuilds, "10")
+			setenv(t, tc.key, tc.value)
+			_, err := config.FromEnv()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error naming %s, got %v", tc.want, err)
+			}
+		})
 	}
 }

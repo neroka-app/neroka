@@ -15,6 +15,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/neroka-app/neroka/internal/config"
+	"github.com/neroka-app/neroka/internal/window"
 )
 
 // RESTSender sends through disgo's REST client. Calls are serialised: the
@@ -84,6 +85,54 @@ func New(cfg config.Config, responder Responder, log *slog.Logger, version, comm
 		PersonaSource: personaSource,
 		Log:           log,
 	}}, nil
+}
+
+// SetResponder replaces what the router answers with; the store needs the
+// client, so the engine is wired after construction.
+func (c *Client) SetResponder(r Responder) { c.router.Responder = r }
+
+// NewChannelStore reads channel history for the conversation window and the
+// channel tool: this is the only read path, and it reads one channel per
+// call, the one the message came from.
+func NewChannelStore(c *Client) window.Store {
+	return &channelStore{rest: c.bot.Rest, selfID: c.router.BotID}
+}
+
+type channelStore struct {
+	rest   rest.Rest
+	selfID snowflake.ID
+}
+
+// Latest implements window.Store.
+func (s *channelStore) Latest(ctx context.Context, channelID snowflake.ID, limit int) ([]window.Message, error) {
+	return s.read(ctx, channelID, 0, limit)
+}
+
+// Before implements window.Store.
+func (s *channelStore) Before(ctx context.Context, channelID, beforeID snowflake.ID, limit int) ([]window.Message, error) {
+	return s.read(ctx, channelID, beforeID, limit)
+}
+
+// read converts disgo messages (newest first) into window messages (oldest
+// first).
+func (s *channelStore) read(ctx context.Context, channelID, beforeID snowflake.ID, limit int) ([]window.Message, error) {
+	msgs, err := s.rest.GetMessages(channelID, 0, beforeID, 0, limit, rest.WithCtx(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]window.Message, 0, len(msgs))
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := &msgs[i]
+		wm := window.Message{
+			ID: m.ID, AuthorID: m.Author.ID, Author: m.Author.EffectiveName(), Content: m.Content,
+			Self: m.Author.ID == s.selfID, OtherBot: m.Author.Bot && m.WebhookID == nil,
+		}
+		for _, a := range m.Attachments {
+			wm.Attachments = append(wm.Attachments, "[attachment: "+a.Filename+"]")
+		}
+		out = append(out, wm)
+	}
+	return out, nil
 }
 
 // GatewayState reports the gateway status for the health endpoint.

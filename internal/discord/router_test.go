@@ -342,6 +342,11 @@ func TestRouterLogsOneStructuredLinePerTurn(t *testing.T) {
 		if l["author"] == nil || l["latency"] == nil {
 			t.Errorf("log line lacks author or latency: %v", l)
 		}
+		for _, key := range []string{"window_messages", "window_chars", "tool_calls", "cached_prompt_tokens"} {
+			if _, ok := l[key]; !ok {
+				t.Errorf("log line lacks %s: %v", key, l)
+			}
+		}
 	}
 }
 

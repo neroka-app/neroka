@@ -29,7 +29,7 @@ var (
 // OpenAI-compatible endpoint. It retries 429 and 5xx answers up to two times
 // with exponential backoff and never retries a content error.
 type FantasyGenerator struct {
-	agent   fantasy.Agent
+	model   fantasy.LanguageModel
 	backoff time.Duration // base delay; doubles per retry
 }
 
@@ -43,10 +43,7 @@ func NewFantasyGenerator(ctx context.Context, baseURL, apiKey, model string) (*F
 	if err != nil {
 		return nil, fmt.Errorf("load model %s: %w", model, err)
 	}
-	return &FantasyGenerator{
-		agent:   fantasy.NewAgent(langModel, fantasy.WithMaxRetries(0)),
-		backoff: retryBackoff,
-	}, nil
+	return &FantasyGenerator{model: langModel, backoff: retryBackoff}, nil
 }
 
 // SetBackoff changes the retry delay. It is for tests.
@@ -54,16 +51,23 @@ func (g *FantasyGenerator) SetBackoff(d time.Duration) { g.backoff = d }
 
 // Generate implements Generator.
 func (g *FantasyGenerator) Generate(ctx context.Context, system, user string) (string, error) {
+	out, err := g.Complete(ctx, Completion{System: system, Messages: []fantasy.Message{fantasy.NewSystemMessage(system), fantasy.NewUserMessage(user)}})
+	return out.Text, err
+}
+
+// Complete implements ContextGenerator: one agent loop with the turn's tool,
+// the same retry rule as Generate.
+func (g *FantasyGenerator) Complete(ctx context.Context, c Completion) (Outcome, error) {
 	var last error
 	for attempt := range MaxAttempts {
 		if attempt > 0 {
 			if err := sleepCtx(ctx, g.backoff<<(attempt-1)); err != nil {
-				return "", err
+				return Outcome{}, err
 			}
 		}
-		text, err := g.once(ctx, system, user)
+		out, err := g.once(ctx, c)
 		if err == nil {
-			return text, nil
+			return out, nil
 		}
 		last = err
 		verdict := classify(err)
@@ -71,32 +75,36 @@ func (g *FantasyGenerator) Generate(ctx context.Context, system, user string) (s
 			continue
 		}
 		if verdict.blocked {
-			return "", fmt.Errorf("%w: %w", ErrBlocked, err)
+			return Outcome{}, fmt.Errorf("%w: %w", ErrBlocked, last)
 		}
-		return "", last
+		return Outcome{}, last
 	}
-	return "", last
+	return Outcome{}, last
 }
 
-func (g *FantasyGenerator) once(ctx context.Context, system, user string) (string, error) {
-	call := fantasy.AgentCall{Messages: []fantasy.Message{
-		fantasy.NewSystemMessage(system),
-		fantasy.NewUserMessage(user),
-	}}
-	result, err := g.agent.Generate(ctx, call)
+func (g *FantasyGenerator) once(ctx context.Context, c Completion) (Outcome, error) {
+	opts := []fantasy.AgentOption{fantasy.WithMaxRetries(0)}
+	if c.Tool != nil {
+		opts = append(opts, fantasy.WithTools(c.Tool))
+	}
+	result, err := fantasy.NewAgent(g.model, opts...).Generate(ctx, fantasy.AgentCall{Messages: c.Messages})
 	if err != nil {
-		return "", err
+		return Outcome{}, err
 	}
 	if result.Response.FinishReason == fantasy.FinishReasonContentFilter {
-		return "", fmt.Errorf("%w: finish_reason content_filter", ErrBlocked)
+		return Outcome{}, fmt.Errorf("%w: finish_reason content_filter", ErrBlocked)
 	}
 	var text strings.Builder
-	for _, c := range result.Response.Content {
-		if tc, ok := fantasy.AsContentType[fantasy.TextContent](c); ok {
+	for _, part := range result.Response.Content {
+		if tc, ok := fantasy.AsContentType[fantasy.TextContent](part); ok {
 			text.WriteString(tc.Text)
 		}
 	}
-	return text.String(), nil
+	return Outcome{
+		Text:         text.String(),
+		ToolCalls:    max(len(result.Steps)-1, 0),
+		CachedTokens: int(result.TotalUsage.CacheReadTokens),
+	}, nil
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

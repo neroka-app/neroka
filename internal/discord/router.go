@@ -114,17 +114,22 @@ func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 	start := time.Now()
 	req := Request(msg)
 	stopTyping := r.keepTyping(ctx, msg.ChannelID)
-	reply := r.Responder.Reply(ctx, req)
+	var reply agent.Reply
+	if r.Responder != nil {
+		reply = r.Responder.Reply(ctx, req)
+	} else {
+		reply = agent.Reply{Messages: []string{agent.NoticeFailed}, Outcome: agent.OutcomeFailed, Reason: "no responder"}
+	}
 	stopTyping()
 	outcome := reply.Outcome
 	for _, content := range reply.Messages {
 		created, err := r.send(ctx, msg.ChannelID, content)
 		if err != nil {
 			outcome = "send_failed"
-			r.log(req, start, outcome, err.Error())
+			r.log(req, start, outcome, err.Error(), reply.Stats)
 			continue
 		}
-		r.log(req, start, outcome, reply.Reason, slog.String("reply_message_id", created.ID.String()))
+		r.log(req, start, outcome, reply.Reason, reply.Stats, slog.String("reply_message_id", created.ID.String()))
 	}
 }
 
@@ -170,8 +175,12 @@ func (r *Router) typeOnce(ctx context.Context, channelID snowflake.ID) {
 	}
 }
 
-func (r *Router) log(req agent.Request, start time.Time, outcome, reason string, extra ...any) {
+func (r *Router) log(req agent.Request, start time.Time, outcome, reason string, stats agent.Stats, extra ...any) {
 	attrs := []any{
+		slog.Int("window_messages", stats.WindowMessages),
+		slog.Int("window_chars", stats.WindowChars),
+		slog.Int("tool_calls", stats.ToolCalls),
+		slog.Int("cached_prompt_tokens", stats.CachedTokens),
 		slog.String("channel_id", req.ChannelID.String()),
 		slog.String("message_id", req.MessageID.String()),
 		slog.String("author", req.Author),
