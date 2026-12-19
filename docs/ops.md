@@ -18,6 +18,9 @@
     digest to v1.25.1 of `nicholas-fedor/watchtower`.
 - Discord: `ops` receives the start-up notice, `smoke` is written to by the hourly smoke
   test. Nothing is stored in GitHub for this beyond the secret `DISCORD_BOT_TOKEN`.
+- `general` is the owner's channel with her: no probes there, ever. Every live probe goes
+  through a temporary webhook in `smoke` (deleted afterwards), because a probe lands in her
+  conversation window and the owner reads `general`.
 
 ## Reaching the server
 
@@ -146,6 +149,10 @@ loaded` names the source, and the start-up notice shows it.
   `infra/compose/.env`, `tofu apply`, then delete the override file.
 - Rollback: `ssh root@neroka.bot 'rm /opt/neroka/data/persona/system.md && docker restart
   neroka'`. The next start falls back to the embedded prompt.
+- Temporary, since 19 December 2026 14:25 UTC: one final paragraph tells her that she
+  cannot make or send pictures and must say so plainly when asked, until the picture tools
+  are connected. The clean file of `c5c5909` is kept as `/root/system.c5c5909.clean.md` on
+  the server; installing it over `system.md` and restarting removes the paragraph.
 
 A change to the prompt file is not seen by OpenTofu; it goes in by hand, as above.
 
