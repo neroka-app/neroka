@@ -92,12 +92,20 @@ jobs:
           name="neroka-ci-$GITHUB_RUN_ID"
           body="$(jq -n --arg name "$name" '{name: $name}')"
           webhook="$(api -X POST -d "$body" "$API/channels/$channel/webhooks")"
+          # a fresh channel for the picture flow: its history is clean, and
+          # no other instance answers in it
+          picture="$(api -X POST -d "{\"name\":\"ci-picture-$GITHUB_RUN_ID\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+          picture_webhook="$(api -X POST -d "$body" "$API/channels/$picture/webhooks")"
           {
             echo "channel=$channel"
             echo "webhook_id=$(jq -r .id <<< "$webhook")"
             echo "webhook=$(jq -r .url <<< "$webhook")"
+            echo "picture_channel=$picture"
+            echo "picture_webhook_id=$(jq -r .id <<< "$picture_webhook")"
+            echo "picture_webhook=$(jq -r .url <<< "$picture_webhook")"
           } >> "$GITHUB_OUTPUT"
           echo "::add-mask::$(jq -r .url <<< "$webhook")"
+          echo "::add-mask::$(jq -r .url <<< "$picture_webhook")"
       # The image tools need their assets, which are private data in no
       # repository of this project: the prompt fragments, the modifier files
       # and the identity references come from the owner's public prior-art
@@ -131,7 +139,7 @@ jobs:
             -e NEROKA_NANOGPT_API_KEY="$NANOGPT_API_KEY" \
             "${cap_args[@]}" \
             -e NEROKA_GUILDS="$TEST_GUILD" \
-            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }}" \
+            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }},${{ steps.infra.outputs.picture_channel }}" \
             -e NEROKA_LOG_LEVEL=debug \
             -e NEROKA_CONTEXT_MESSAGES="${NEROKA_CI_CONTEXT_MESSAGES:-10}" \
             "$IMAGE"
@@ -153,6 +161,8 @@ jobs:
           # real: one picture is ordered from the provider (pushes to main);
           # dry: the flow stops at the spend cap (pull requests)
           NEROKA_INTEGRATION_PICTURE: ${{ inputs.picture && 'real' || 'dry' }}
+          NEROKA_INTEGRATION_PICTURE_CHANNEL_ID: ${{ steps.infra.outputs.picture_channel }}
+          NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL: ${{ steps.infra.outputs.picture_webhook }}
         run: |
           go test -tags=integration -v -count=1 -timeout 20m ./integration/...
       - name: image tool costs
@@ -169,11 +179,14 @@ jobs:
       - name: stop container
         if: always() && steps.secrets.outputs.skip != 'true'
         run: docker rm -f neroka
-      - name: delete webhook
+      - name: delete webhook and picture channel
         if: always() && steps.secrets.outputs.skip != 'true'
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
+          test -n "${{ steps.infra.outputs.picture_channel }}" || exit 0
+          curl -fsS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+            "https://discord.com/api/v10/channels/${{ steps.infra.outputs.picture_channel }}" || echo "::warning::could not delete the picture channel"
           test -n "${{ steps.infra.outputs.webhook_id }}" || exit 0
           curl -fsS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
             "https://discord.com/api/v10/webhooks/${{ steps.infra.outputs.webhook_id }}" || echo "::warning::could not delete the CI webhook"

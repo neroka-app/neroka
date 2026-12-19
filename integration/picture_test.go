@@ -27,6 +27,14 @@ func TestPictureFlow(t *testing.T) {
 		t.Skip("NEROKA_INTEGRATION_PICTURE is not set")
 	}
 	requireEnv(t)
+	// The flow runs in a fresh channel of its own, with a webhook of its own:
+	// no history of earlier attempts, and no other instance answering there.
+	oldChannel, oldWebhook := channelID, webhookURL
+	defer func() { channelID, webhookURL = oldChannel, oldWebhook }()
+	channelID, webhookURL = os.Getenv("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID"), os.Getenv("NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL")
+	if channelID == "" || webhookURL == "" {
+		t.Fatal("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID and NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL are not set")
+	}
 	c := newClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
@@ -74,7 +82,11 @@ func TestPictureFlow(t *testing.T) {
 			t.Errorf("a second picture was sent for the same wish (%d attachments before)", before)
 		}
 	}
-	t.Logf("cost of the flow: %s", costOf(t))
+	cost, calls := costOf(t)
+	t.Logf("cost of the flow: %s", cost)
+	if calls == 0 {
+		t.Error("the service never ran an image tool; the messages seen came from another instance")
+	}
 }
 
 // readChannel lists the bot's messages after an id, waiting out a rate
@@ -138,11 +150,11 @@ func pictureOrLine(ctx context.Context, t *testing.T, c *client, probeID string,
 
 // costOf sums what the service log says the image tools cost, and prints
 // the lines, so the cost is visible in the run log.
-func costOf(t *testing.T) string {
+func costOf(t *testing.T) (string, int) {
 	t.Helper()
 	cmd := os.Getenv("NEROKA_INTEGRATION_LOG_CMD")
 	if cmd == "" {
-		return "unknown: NEROKA_INTEGRATION_LOG_CMD is not set"
+		return "unknown: NEROKA_INTEGRATION_LOG_CMD is not set", 0
 	}
 	parts := strings.Fields(cmd)
 	out, err := exec.Command(parts[0], parts[1:]...).Output()
@@ -163,7 +175,7 @@ func costOf(t *testing.T) string {
 			total += entry.Cost
 		}
 	}
-	return fmt.Sprintf("$%.4f over %d image tool calls", total, count)
+	return fmt.Sprintf("$%.4f over %d image tool calls", total, count), count
 }
 
 func mustID(id string) int64 {
