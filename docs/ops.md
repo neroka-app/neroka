@@ -115,6 +115,24 @@ in to keep it that way.
    neroka though ♥" (`1583817783177642118`); `nero?` (`1583817823413739587`, 12:06:35) in
    9.8 s with "yeah i'm here 🖤" / "thought you fell asleep on me or something" / "what's up"
    (`1583817866703282258`). Webhook deleted (204).
+4. Roll forward, after the fix (`1ba58f0`) was published and `main` on Docker Hub read
+   `sha256:66eadb02…`: set `image: neroka/neroka:main` again, `cd infra && tofu plan -out=tfplan
+   && tofu apply tfplan`. Planned 13:16:59 UTC, applied in 11 s, healthy at 13:17:15; the
+   container then ran digest `66eadb02…` instead of `e999a023…`. Probes in `general`:
+   `nero?` answered in 4.1 s with "still here, oppa"; "my code word is marigold" answered in
+   6.0 s; "what did i just say my code word was?" answered in 3.2 s with "marigold", and
+   again with "marigold" 4.0 s after `docker restart neroka` (issued 13:18:27, healthy
+   13:18:32), the window being read from Discord. Webhook deleted (204).
+
+## Image tools (not deployed yet)
+
+The assets of `loupe`, `photobooth` and `mimic` are in `/opt/neroka/data/assets`
+(uid 10001, directories 0700, files 0600), imported from the three prior-art checkouts with
+`make assets SRC=<directory holding photobooth-rs, loupe-rs and mimic>` and copied to the
+server with tar over SSH: 111 files (refs 5, photobooth 96, loupe 4, mimic 5) and the lock
+file `lock.json`. They are private data: nothing of them belongs in the repository or in a
+log. `infra/compose/.env` already holds `NEROKA_NANOGPT_API_KEY`; it is applied together
+with the image that knows the variable (`tofu plan` shows that pending change until then).
 
 ## Smoke test
 
