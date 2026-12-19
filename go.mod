@@ -3,7 +3,7 @@ module github.com/neroka-app/neroka
 go 1.27.4
 
 require (
-	charm.land/fantasy v0.48.2
+	charm.land/fantasy v0.48.5
 	github.com/disgoorg/disgo v0.20.1-0.20261208003850-c6fce6d99037
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

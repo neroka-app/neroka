@@ -3,8 +3,10 @@
 # second job of the Docker pipeline (workflow_call). The job name is
 # `integration`.
 #
-# Secrets are only available to branches of this repository. A pull request
-# from a fork fails with a clear message instead of running half a suite.
+# Secrets are only available to branches of this repository. On a pull
+# request without them (a fork, or Dependabot) the job skips with a clear
+# message: the same job runs on main after the merge, before the image is
+# published. Elsewhere a missing secret fails the job.
 # The test setup is created per run through the Discord API with the bot
 # token: the `ci-tests` channel (guild 1583232406943564019) is found or
 # created, a webhook `neroka-ci-<run id>` is created for the run and deleted
@@ -33,15 +35,20 @@ jobs:
         with:
           go-version-file: go.mod
       - name: required secrets
+        id: secrets
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: |
           missing=0
-          test -n "$DISCORD_BOT_TOKEN" || { echo "::error::secret DISCORD_BOT_TOKEN is not available to this run (pull requests from forks do not get repository secrets)"; missing=1; }
+          test -n "$DISCORD_BOT_TOKEN" || { echo "::error::secret DISCORD_BOT_TOKEN is not available to this run (pull requests from forks and from Dependabot do not get repository secrets)"; missing=1; }
           test -n "$ZAI_API_KEY" || { echo "::error::secret ZAI_API_KEY is not available to this run"; missing=1; }
-          command -v jq >/dev/null || { echo "::error::jq is required"; missing=1; }
-          exit $missing
+          if [ "$missing" = 1 ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::warning::skipping the integration job on this pull request: the repository secrets are not available here. The same job runs on main after the merge, before the image is published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$missing"
       - name: docker build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -55,6 +62,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: ci channel and webhook
+        if: steps.secrets.outputs.skip != 'true'
         id: infra
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
@@ -76,6 +84,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::add-mask::$(jq -r .url <<< "$webhook")"
       - name: start container
+        if: steps.secrets.outputs.skip != 'true'
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
@@ -93,24 +102,25 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8080/healthz
       - name: integration tests
+        if: steps.secrets.outputs.skip != 'true'
         env:
           NEROKA_INTEGRATION_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           NEROKA_INTEGRATION_WEBHOOK_URL: ${{ steps.infra.outputs.webhook }}
           NEROKA_INTEGRATION_CHANNEL_ID: ${{ steps.infra.outputs.channel }}
         run: go test -tags=integration -v -count=1 -timeout 15m ./integration/...
       - name: container logs
-        if: failure()
+        if: failure() && steps.secrets.outputs.skip != 'true'
         run: docker logs neroka > container.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() && steps.secrets.outputs.skip != 'true'
         with:
           name: container-logs
           path: container.log
       - name: stop container
-        if: always()
+        if: always() && steps.secrets.outputs.skip != 'true'
         run: docker rm -f neroka
       - name: delete webhook
-        if: always()
+        if: always() && steps.secrets.outputs.skip != 'true'
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
