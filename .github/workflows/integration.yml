@@ -36,10 +36,12 @@ permissions:
   contents: read
 
 
-# one run at a time per pull request or branch; a newer run waits, so a
-# webhook is never deleted under a running test
+# one run at a time, everywhere: every run probes the same ci-tests channel
+# with the same bot user, so two at once would read each other's answers. A
+# newer run waits, which also keeps a webhook from being deleted under a
+# running test.
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.ref }}
+  group: integration-ci-tests
   cancel-in-progress: false
 
 env:
