@@ -134,38 +134,34 @@ The service takes its prompt from `<data>/persona/system.md` when that file exis
 not blank, and otherwise from the prompt embedded in the image; the log line `persona
 loaded` names the source, and the start-up notice shows it.
 
-- Now: the full prompt is deployed as the file override, installed from the repository
-  (`git show <commit>:internal/persona/neroka.md`), on 19 December 2026 at 13:41 UTC:
+- Now (since 19 December 2026, 17:54 UTC): production runs the prompt embedded in the
+  image, build `728a48f` and later. `NEROKA_PERSONA=neroka` is set in `infra/compose/.env`
+  and there is no override file; the log says `persona loaded … "source":"embedded:neroka.md"`
+  and the start-up notice ends in `embedded:neroka.md persona`.
+- History of that day: from 13:41 the full prompt was deployed as the file override while
+  no image embedded it, with a temporary last paragraph (from 14:25) telling her to say
+  plainly that she cannot send pictures. Both went with the switch above; the clean file of
+  `c5c5909` is still kept as `/root/system.c5c5909.clean.md` on the server.
+- A file override still wins over the embedded prompt whenever it exists. To change the
+  prompt by hand, put the new text in `/opt/neroka/data/persona/system.md` (owner 10001,
+  mode 0640) and restart; `ssh root@neroka.bot 'rm /opt/neroka/data/persona/system.md &&
+  docker restart neroka'` returns to the embedded one. OpenTofu does not see the file.
 
-  ```sh
-  scp system.md root@neroka.bot:/tmp/system.md
-  ssh root@neroka.bot 'install -d -o 10001 -g 10001 -m 0750 /opt/neroka/data/persona &&
-    install -o 10001 -g 10001 -m 0640 /tmp/system.md /opt/neroka/data/persona/system.md &&
-    rm /tmp/system.md && docker restart neroka'
-  ```
+## Image tools
 
-  Log: `persona loaded … "source":"/data/persona/system.md"`; container healthy 6 s after
-  the restart.
-- Later, once an image with the prompt embedded is published: set `NEROKA_PERSONA=neroka` in
-  `infra/compose/.env`, `tofu apply`, then delete the override file.
-- Rollback: `ssh root@neroka.bot 'rm /opt/neroka/data/persona/system.md && docker restart
-  neroka'`. The next start falls back to the embedded prompt.
-- Temporary, since 19 December 2026 14:25 UTC: one final paragraph tells her that she
-  cannot make or send pictures and must say so plainly when asked, until the picture tools
-  are connected. The clean file of `c5c5909` is kept as `/root/system.c5c5909.clean.md` on
-  the server; installing it over `system.md` and restarting removes the paragraph.
-
-A change to the prompt file is not seen by OpenTofu; it goes in by hand, as above.
-
-## Image tools (not deployed yet)
+In production since 19 December 2026, 17:54 UTC (build `728a48f`): the log says
+`image tools … "enabled":true`, and she can take a picture, look at a picture she is sent,
+and restyle one. A picture takes one to eight minutes; she acknowledges first and the result
+follows as a second message.
 
 The assets of `loupe`, `photobooth` and `mimic` are in `/opt/neroka/data/assets`
 (uid 10001, directories 0700, files 0600), imported from the three prior-art checkouts with
 `make assets SRC=<directory holding photobooth-rs, loupe-rs and mimic>` and copied to the
 server with tar over SSH: 111 files (refs 5, photobooth 96, loupe 4, mimic 5) and the lock
 file `lock.json`. They are private data: nothing of them belongs in the repository or in a
-log. `infra/compose/.env` already holds `NEROKA_NANOGPT_API_KEY`; it is applied together
-with the image that knows the variable (`tofu plan` shows that pending change until then).
+log. `NEROKA_NANOGPT_API_KEY` is in `infra/compose/.env`; without it the tools are disabled
+and say so. Pictures she keeps are under `/opt/neroka/data/images/`, a JSON sidecar with
+the gate verdict next to each; the spend is in `/opt/neroka/data/ledger/<UTC day>.json`.
 
 ## Reading the logs
 
