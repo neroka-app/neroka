@@ -109,7 +109,7 @@ type ContextGenerator interface {
 
 // ToolNote is appended to the system prompt when the channel tool exists.
 // It is static: nothing volatile goes into the system prompt.
-const ToolNote = "You can call read_earlier_messages to read earlier messages of this Discord channel. Use it only when the visible conversation is not enough; never for small talk."
+const ToolNote = "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). You can call read_earlier_messages to read earlier messages of this channel. Use it only when the visible conversation is not enough; never for small talk."
 
 // HangulReminder is appended to the system prompt for the one regeneration.
 const HangulReminder = "The previous answer contained Korean. Write in English only; \"oppa\" is the only Korean word you use."

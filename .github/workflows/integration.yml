@@ -93,6 +93,7 @@ jobs:
       - name: start container
         if: steps.secrets.outputs.skip != 'true'
         env:
+          NEROKA_CI_CONTEXT_MESSAGES: ${{ vars.NEROKA_CI_CONTEXT_MESSAGES || '10' }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: |
@@ -102,6 +103,7 @@ jobs:
             -e NEROKA_GUILDS="$TEST_GUILD" \
             -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }}" \
             -e NEROKA_LOG_LEVEL=debug \
+            -e NEROKA_CONTEXT_MESSAGES="${NEROKA_CI_CONTEXT_MESSAGES:-10}" \
             "$IMAGE"
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/healthz | jq -e '.gateway=="Ready"' >/dev/null; then break; fi
@@ -114,6 +116,7 @@ jobs:
           NEROKA_INTEGRATION_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           NEROKA_INTEGRATION_WEBHOOK_URL: ${{ steps.infra.outputs.webhook }}
           NEROKA_INTEGRATION_CHANNEL_ID: ${{ steps.infra.outputs.channel }}
+          NEROKA_INTEGRATION_CONTEXT_MESSAGES: ${{ vars.NEROKA_CI_CONTEXT_MESSAGES || '10' }}
           NEROKA_INTEGRATION_RESTART_CMD: docker restart neroka
           NEROKA_INTEGRATION_HEALTH: http://127.0.0.1:8080/healthz
         run: go test -tags=integration -v -count=1 -timeout 15m ./integration/...

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,15 +101,12 @@ func TestContextLookupBeyondTheWindow(t *testing.T) {
 	if ask(ctx, t, c, mark+"-fact", "the code word is pinecone, keep it in mind") == "" {
 		t.Fatal("no answer to the code word message")
 	}
-	// more messages than the window holds, so the code word is out of sight
-	for i := range 45 {
-		if _, err := c.postWebhook(ctx, fmt.Sprintf("filler %d %s-f%d", i, mark, i)); err != nil {
-			t.Fatalf("filler %d: %v", i, err)
-		}
-		time.Sleep(600 * time.Millisecond)
+	// more messages than the window holds, so the code word is out of sight;
+	// each filler is answered before the next one is posted (turns of a
+	// channel run one at a time)
+	for i := range windowSize() + 4 {
+		ask(ctx, t, c, fmt.Sprintf("%s-f%d", mark, i), fmt.Sprintf("filler %d, just say ok", i))
 	}
-	// her replies to the fillers are not awaited; let the channel settle
-	time.Sleep(5 * time.Second)
 	answer := ask(ctx, t, c, mark+"-ask", "what was the code word i gave you? just the word")
 	if !strings.Contains(answer, "pinecone") {
 		t.Errorf("the answer does not contain the code word from beyond the window: %q", answer)
@@ -123,6 +121,15 @@ func TestContextSmallTalk(t *testing.T) {
 	if answer := ask(ctx, t, newClient(t), "nrk-"+commitOrLocal()+"-small", "hey you, how's your night going"); answer == "" {
 		t.Fatal("no answer")
 	}
+}
+
+// windowSize is the instance's NEROKA_CONTEXT_MESSAGES.
+func windowSize() int {
+	n, err := strconv.Atoi(os.Getenv("NEROKA_INTEGRATION_CONTEXT_MESSAGES"))
+	if err != nil || n < 1 {
+		return 40
+	}
+	return n
 }
 
 func commitOrLocal() string {

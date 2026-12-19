@@ -49,8 +49,9 @@ type Router struct {
 	// TurnTimeout bounds one turn; zero means config.TurnTimeout.
 	TurnTimeout time.Duration
 
-	mu   sync.Mutex
-	seen map[snowflake.ID]time.Time
+	mu           sync.Mutex
+	seen         map[snowflake.ID]time.Time
+	channelLocks map[snowflake.ID]*sync.Mutex
 }
 
 // Accepts reports whether the router answers this message: from a human or a
@@ -75,6 +76,22 @@ func (r *Router) Accepts(msg *discord.Message) bool {
 		}
 	}
 	return !r.alreadySeen(msg.ID)
+}
+
+// lockChannel serialises the turns of a channel and returns the unlock.
+func (r *Router) lockChannel(channelID snowflake.ID) func() {
+	r.mu.Lock()
+	if r.channelLocks == nil {
+		r.channelLocks = make(map[snowflake.ID]*sync.Mutex)
+	}
+	lock, ok := r.channelLocks[channelID]
+	if !ok {
+		lock = &sync.Mutex{}
+		r.channelLocks[channelID] = lock
+	}
+	r.mu.Unlock()
+	lock.Lock()
+	return lock.Unlock
 }
 
 func (r *Router) alreadySeen(id snowflake.ID) bool {
@@ -113,6 +130,11 @@ func (r *Router) OnMessageCreate(e *events.MessageCreate) {
 func (r *Router) Handle(ctx context.Context, msg *discord.Message) {
 	start := time.Now()
 	req := Request(msg)
+	// one turn at a time per channel: her answer to the previous message
+	// is part of the window of the next, and bursts do not hit the provider
+	// in parallel
+	unlock := r.lockChannel(msg.ChannelID)
+	defer unlock()
 	stopTyping := r.keepTyping(ctx, msg.ChannelID)
 	var reply agent.Reply
 	if r.Responder != nil {
