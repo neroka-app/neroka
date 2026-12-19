@@ -396,6 +396,18 @@ The default image model was not verified live: it is region-blocked from
 this machine. What was verified with it: the request shape and the
 refusal path.
 
+In the pipeline, from a US runner, through the service on real Discord:
+
+| Time (UTC) | Result |
+| --- | --- |
+| 16:13 | the rooftop wish: acknowledgement in 3.8 s, the picture accepted after 2 min 3 s; one image, $0.0855, `media-image:e95e1a31-…:1797696837740:tk9av9` |
+| 16:27, 16:48, 17:18 | the same wish: three images, none passed the check against her face (another hair colour); `identity_mismatch` after 4 to 13 minutes, about $0.26 each |
+
+From a machine in Germany every request with her references is refused by
+location, with or without `show_explicit_content`; a request without
+references is served. Ten wishes there got her own acknowledgement in 16 to
+22 s each, then the refusal; nothing was charged.
+
 ## In the model's tool loop (phase B)
 
 Wired: `internal/images` holds the three typed tools the model sees next to
