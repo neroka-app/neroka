@@ -18,9 +18,10 @@
     digest to v1.25.1 of `nicholas-fedor/watchtower`.
 - Discord: `ops` receives the start-up notice, `smoke` is written to by the hourly smoke
   test. Nothing is stored in GitHub for this beyond the secret `DISCORD_BOT_TOKEN`.
-- `general` is the owner's channel with her: no probes there, ever. Every live probe goes
-  through a temporary webhook in `smoke` (deleted afterwards), because a probe lands in her
-  conversation window and the owner reads `general`.
+- `general` is the owner's channel with her: nobody posts, edits or deletes anything there,
+  ever; test traffic and deletions belong in `smoke`, `ci-tests` and `prompt-lab` only.
+- Every live probe goes through a temporary webhook in `smoke` (deleted afterwards), because
+  a probe lands in her conversation window.
 
 ## Reaching the server
 
