@@ -1,13 +1,17 @@
 package window_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/neroka-app/neroka/internal/window"
@@ -147,12 +151,13 @@ type fakeStore struct {
 	msgs    []window.Message
 	queries []string
 	fail    bool
+	err     error // the failure to return when fail is set; errStore when nil
 }
 
 func (f *fakeStore) Latest(_ context.Context, _ snowflake.ID, limit int) ([]window.Message, error) {
 	f.queries = append(f.queries, "latest")
 	if f.fail {
-		return nil, errStore
+		return nil, storeErrorOf(f)
 	}
 	if len(f.msgs) > limit {
 		return f.msgs[len(f.msgs)-limit:], nil
@@ -163,7 +168,7 @@ func (f *fakeStore) Latest(_ context.Context, _ snowflake.ID, limit int) ([]wind
 func (f *fakeStore) Before(_ context.Context, _ snowflake.ID, before snowflake.ID, limit int) ([]window.Message, error) {
 	f.queries = append(f.queries, "before")
 	if f.fail {
-		return nil, errStore
+		return nil, storeErrorOf(f)
 	}
 	var out []window.Message
 	for _, m := range f.msgs {
@@ -259,4 +264,47 @@ func TestHerOwnBotFlaggedMessagesStayInTheWindow(t *testing.T) {
 	if got := renderText(w); got != "ann wrote: / hey | [neroka] hi you | ann wrote: / good | " {
 		t.Errorf("turns: %q", got)
 	}
+}
+
+// A failed lookup names Discord's reason and request id, like the image
+// tools do, so the line can be quoted in a report or a search.
+func TestToolReadFailureCarriesReasonAndRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	store := &fakeStore{fail: true}
+	store.err = fmt.Errorf("read channel: %w", &rest.Error{
+		Response: &http.Response{Header: http.Header{"Cf-Ray": []string{"79b4f0a1d2c3e5c4-LHR"}}},
+	})
+	tool := window.NewTool(store, 42, &window.ToolState{}, log)
+	res, err := tool.Run(context.Background(), fantasy.ToolCall{Input: `{"before":"105"}`})
+	if err == nil && !res.IsError {
+		t.Fatalf("the tool must fail: %+v", res)
+	}
+	var line map[string]any
+	for l := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		if unmarshalErr := json.Unmarshal([]byte(l), &entry); unmarshalErr != nil {
+			t.Fatalf("log line: %q", l)
+		}
+		if entry["msg"] == "tool read failed" {
+			line = entry
+		}
+	}
+	if line == nil {
+		t.Fatalf("no failure line: %s", buf.String())
+	}
+	reason, ok := line["reason"].(string)
+	if !ok || !strings.Contains(reason, "read channel") {
+		t.Errorf("reason: %v", line["reason"])
+	}
+	if line["request_id"] != "79b4f0a1d2c3e5c4-LHR" || line["before"] != "105" {
+		t.Errorf("request id or before missing: %v", line)
+	}
+}
+
+func storeErrorOf(f *fakeStore) error {
+	if f.err != nil {
+		return f.err
+	}
+	return errStore
 }

@@ -488,3 +488,61 @@ func (r responderThatCancels) Reply(context.Context, agent.Request) agent.Reply 
 	r.cancel()
 	return agent.Reply{Messages: []string{"ok"}, Outcome: agent.OutcomeFailed}
 }
+
+// slowResponder answers after a delay with a given outcome.
+type slowResponder struct {
+	delay    time.Duration
+	outcome  string
+	messages []string
+}
+
+func (s *slowResponder) Reply(ctx context.Context, _ agent.Request) agent.Reply {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+	}
+	return agent.Reply{Messages: s.messages, Outcome: s.outcome}
+}
+
+// A slow turn is marked: a reply slower than the reply limit, a picture
+// slower than the picture limit, and nothing else.
+func TestTurnLineMarksSlowTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		delay   time.Duration
+		outcome string
+		slow    bool
+		picture bool
+	}{
+		{"fast reply", 5 * time.Millisecond, agent.OutcomeReply, false, false},
+		{"slow reply", 40 * time.Millisecond, agent.OutcomeReply, true, false},
+		{"picture within its limit", 40 * time.Millisecond, agent.OutcomePicture, false, true},
+		{"slow picture", 90 * time.Millisecond, agent.OutcomePicture, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			sender := &fakeSender{}
+			r, _ := newRouter(t, sender, nil, "")
+			r.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+			r.SlowReply, r.SlowPicture = 20*time.Millisecond, 60*time.Millisecond
+			r.Responder = &slowResponder{delay: tc.delay, outcome: tc.outcome, messages: []string{"line"}}
+			r.Handle(context.Background(), message(1, userID))
+			var line map[string]any
+			for l := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(l), &entry); err != nil {
+					t.Fatalf("log line: %q", l)
+				}
+				if entry["msg"] == "turn" {
+					line = entry
+				}
+			}
+			if line == nil {
+				t.Fatal("no turn line")
+			}
+			if line["slow"] != tc.slow || line["outcome"] != tc.outcome {
+				t.Errorf("slow %v (want %v), outcome %v: %v", line["slow"], tc.slow, line["outcome"], line)
+			}
+		})
+	}
+}

@@ -570,15 +570,25 @@ func (e *Engine) base(ctx context.Context, msg Request) Completion {
 	return c
 }
 
+// log writes the shadow of the turn line: at INFO when the turn was normal
+// and the reason is empty, at WARN when there is a reason, so that a count
+// of WARN lines means something.
 func (e *Engine) log(msg Request, outcome, reason string) {
-	if e.Log != nil {
-		e.Log.Warn("turn_detail",
-			"channel_id", msg.ChannelID.String(),
-			"message_id", msg.MessageID.String(),
-			"author", msg.Author,
-			"outcome", outcome,
-			"reason", reason)
+	if e.Log == nil {
+		return
 	}
+	attrs := []any{
+		"channel_id", msg.ChannelID.String(),
+		"message_id", msg.MessageID.String(),
+		"author", msg.Author,
+		"outcome", outcome,
+		"reason", reason,
+	}
+	if reason == "" {
+		e.Log.Info("turn_detail", attrs...)
+		return
+	}
+	e.Log.Warn("turn_detail", attrs...)
 }
 
 // HasHangul reports whether s contains a Hangul syllable or jamo.
