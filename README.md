@@ -290,3 +290,26 @@ the request, never the struct handed to the provider.
 - The runtime image is alpine with `ca-certificates` and `tzdata`, runs as
   an unprivileged user, and has a shell and a package manager for a later
   stage; it exposes only the health endpoint.
+
+## Image tools
+
+Three image tools are being ported into the service:
+`internal/tools/loupe` (describe a picture, check a generated one),
+`internal/tools/photobooth` (a short wish becomes a picture of her) and
+`internal/tools/mimic` (recreate a source photo with her in it), on a small
+NanoGPT client (`internal/nanogpt`) and an asset tree in the data directory
+(`internal/assets`). They are not yet wired into the model's tool loop.
+`cmd/nerokatools` runs each by hand:
+
+    make build                              # bin/neroka and bin/nerokatools
+    make assets SRC=<photobooth-rs, loupe-rs, mimic checkouts>
+    nerokatools refs check                  # the references against their lock
+    nerokatools photobooth "me at a beach"  # one wish, one picture
+    nerokatools loupe shot.jpg "what is it?"
+    nerokatools mimic photo.jpg             # recreate a source photo
+    nerokatools ledger                      # what the day cost
+
+Their contract, configuration, rules and the live verification are in
+[docs/tools.md](docs/tools.md). The reference images and the explicit
+prompts are private data in `<data dir>/assets`: never in this repository,
+never in the binary.
