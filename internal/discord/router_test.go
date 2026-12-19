@@ -408,3 +408,31 @@ func (g genFuncErr) Generate(context.Context, string, string) (string, error) { 
 type denyAll struct{}
 
 func (denyAll) Check(agent.Request) agent.Decision { return agent.Decision{Reason: "denied"} }
+
+// Two instances share one bot token. A channel is served by exactly one
+// instance, so the integration suite never sees a duplicate even though
+// production sees the same messages.
+func TestRouterSharedTokenDisjointChannelAllowlists(t *testing.T) {
+	prod := map[snowflake.ID]struct{}{snowflake.ID(10): {}}
+	ci := map[snowflake.ID]struct{}{snowflake.ID(20): {}}
+	senderA, senderB := &fakeSender{}, &fakeSender{}
+	routerA, _ := newRouter(t, senderA, prod, "hi")
+	routerB, _ := newRouter(t, senderB, ci, "hi")
+	// both instances receive every message of the guild
+	for i, channel := range []snowflake.ID{10, 20, snowflake.ID(30)} {
+		msg := message(snowflake.ID(100+i), userID, inChannel(channel))
+		routerA.OnMessageCreate(&events.MessageCreate{GenericMessage: &events.GenericMessage{MessageID: msg.ID, ChannelID: channel, GuildID: &guildID, Message: *msg}})
+		routerB.OnMessageCreate(&events.MessageCreate{GenericMessage: &events.GenericMessage{MessageID: msg.ID, ChannelID: channel, GuildID: &guildID, Message: *msg}})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(senderA.messages()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if msgs := senderA.messages(); len(msgs) != 1 || msgs[0].Channel != 10 {
+		t.Errorf("instance A answered outside its allowlist: %+v", msgs)
+	}
+	if msgs := senderB.messages(); len(msgs) != 1 || msgs[0].Channel != 20 {
+		t.Errorf("instance B answered outside its allowlist: %+v", msgs)
+	}
+}

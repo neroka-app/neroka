@@ -29,6 +29,10 @@ repository [`neroka-app/harness`](https://github.com/neroka-app/harness).
    bot accounts, not a message it already handled). A production instance
    and the CI instance share one bot token; each only answers in its own
    `NEROKA_CHANNELS`, so replies never duplicate.
+   Rule for the shared token: a channel is served by exactly one instance.
+   `ci-tests` belongs to the integration workflow, `smoke` to the smoke
+   test and production, persona channels to production; every instance
+   lists its channels in `NEROKA_CHANNELS` and leaves the others alone.
 2. The typing indicator is triggered for the channel and refreshed while
    she thinks.
 3. The policy hook sees the message first. A message that mixes a
