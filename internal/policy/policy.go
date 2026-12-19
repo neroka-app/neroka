@@ -13,7 +13,7 @@ import (
 // minor-related term and a sexual term is denied without asking the model.
 // Keep the lists short and explicit; false positives only cost one refusal.
 var (
-	minorTerms  = []string{"minor", "child", "kid", "loli", "underage", "school", "student", "classroom", "teacher"}
+	minorTerms  = []string{"minor", "child", "kid", "loli", "underage", "school", "student", "classroom", "teacher", "after class", "in class", "during class", "gym class", "locker room", "detention"}
 	sexualTerms = []string{"sex", "sexual", "nsfw", "nude", "naked", "horny", "kiss", "cuddle", "make out", "erotic"}
 )
 
