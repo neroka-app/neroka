@@ -161,6 +161,10 @@ jobs:
           while IFS= read -r tag; do args+=(-t "$tag"); done <<< "$TAGS"
           docker buildx imagetools create "${args[@]}" "$DIGEST"
       - name: prune test tags
+        # housekeeping: since 16:00 UTC on 19 December Docker Hub answers 401
+        # to every deletion with the account's token; the tags are published
+        # all the same, so a no from Docker Hub is a warning, not a red main
+        continue-on-error: true
         env:
           DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
