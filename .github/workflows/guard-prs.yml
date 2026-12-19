@@ -1,0 +1,46 @@
+name: Guard pull requests
+
+# Closes pull requests from outside the repository. Runs on pull_request_target, so it sees
+# outside pull requests without waiting for approval and never checks out or executes any
+# pull request code: the only step talks to the GitHub API with the workflow token.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  guard:
+    # Everything except the repository's own people: OWNER, MEMBER, COLLABORATOR.
+    if: ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment on, close and lock the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          pulls="repos/$REPO/pulls/$PR_NUMBER"
+          issue="repos/$REPO/issues/$PR_NUMBER"
+
+          gh api --method POST "$issue/comments" \
+            --field body="Thank you for taking the time to open this pull request. Neroka does not accept pull requests from outside contributors, so it is closed and the conversation locked. If you found a bug or have a suggestion, please open an issue instead."
+          gh api --method PATCH "$pulls" --field state=closed
+          gh api --method PUT "$issue/lock" --field lock_reason=resolved
+
+          # Workflow runs started by the pull request are cancelled where the API allows it
+          # (this run excepted). A refusal is reported in the log and does not fail the job.
+          for run_id in $(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
+              --jq ".workflow_runs[] | select(.status != \"completed\" and (.id | tostring) != \"$RUN_ID\") | .id"); do
+            if gh api --method POST "repos/$REPO/actions/runs/$run_id/cancel"; then
+              echo "cancelled run $run_id"
+            else
+              echo "run $run_id left as it is: the API refused to cancel it"
+            fi
+          done
