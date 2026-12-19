@@ -110,8 +110,6 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/healthz
-          # the service log, so the suite can assert tool use per turn
-          docker logs -f neroka > "$RUNNER_TEMP/neroka-container.log" 2>&1 &
       - name: integration tests
         if: steps.secrets.outputs.skip != 'true'
         env:
@@ -122,7 +120,12 @@ jobs:
           NEROKA_INTEGRATION_LOG_FILE: ${{ runner.temp }}/neroka-container.log
           NEROKA_INTEGRATION_RESTART_CMD: docker restart neroka
           NEROKA_INTEGRATION_HEALTH: http://127.0.0.1:8080/healthz
-        run: go test -tags=integration -v -count=1 -timeout 15m ./integration/...
+        run: |
+          # the service log, so the suite can assert tool use per turn; a
+          # background process only lives inside its step
+          docker logs -f neroka > "$RUNNER_TEMP/neroka-container.log" 2>&1 &
+          trap 'kill %1 2>/dev/null || true' EXIT
+          go test -tags=integration -v -count=1 -timeout 15m ./integration/...
       - name: container logs
         if: failure() && steps.secrets.outputs.skip != 'true'
         run: docker logs neroka > container.log 2>&1 || true
