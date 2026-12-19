@@ -265,6 +265,20 @@ suite; nothing of Neroka's own workflows uses `pull_request_target`.
 [docs/known-issues.md](docs/known-issues.md) records the disgo data
 races and how the service works around them.
 
+## How the system prompt was lost once
+
+Between `e7d33d0` and `5f681ac` the provider call sent only the
+conversation, not the system prompt: the engine built `Completion.System`
+(persona, reminder, tool note) and the generator dropped it. The unit tests
+asserted on `Completion.System`, not on what went over the wire, so they
+stayed green while the model answered as its default self. Closed by
+`TestEveryRequestStartsWithTheSystemPrompt` (a fake endpoint records every
+request body, with and without a tool-call loop) and by the integration
+suite, which fails on a reply containing the model's identity words
+(`GLM`, `Z.ai`, `large language model`, `AI assistant`, `language model`)
+and asks "are you an ai?" on every run. Lesson: provider-level tests read
+the request, never the struct handed to the provider.
+
 ## Security notes
 
 - The repository is public and contains no credential. Tokens come from

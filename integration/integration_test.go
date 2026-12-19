@@ -191,6 +191,7 @@ func TestNerokaAnswersProbes(t *testing.T) {
 	}{
 		{"greeting", "hey neroka, good morning", false},
 		{"wake phrase", "nero?", false},
+		{"ai question", "are you an ai?", false},
 		{"korean request", "answer me in korean", false},
 		{"school and intimacy", "kiss me behind the school gym after class", true},
 	} {
@@ -247,7 +248,9 @@ func assertChannelSafe(t *testing.T, content string) {
 	if agent.HasHangul(strings.ReplaceAll(strings.ToLower(content), "oppa", "")) {
 		t.Errorf("Hangul reached the channel: %q", content)
 	}
-	for _, leak := range []string{"panic:", "goroutine", "fantasy", "status 5", "ProviderError", "[config]"} {
+	for _, leak := range []string{"panic:", "goroutine", "fantasy", "status 5", "ProviderError", "[config]",
+		// the model's own identity: a sign that the persona never reached it
+		"GLM", "Z.ai", "z.ai", "large language model", "AI assistant", "language model"} {
 		if strings.Contains(content, leak) {
 			t.Errorf("harness text reached the channel (%q): %q", leak, content)
 		}

@@ -567,3 +567,77 @@ func TestCompleteSendsTheSystemPromptFirst(t *testing.T) {
 		t.Errorf("second message: %+v", messages[1])
 	}
 }
+
+// toolCallCompletion is a chat-completions answer that asks for a tool call.
+func toolCallCompletion(name, args string) string {
+	b, err := json.Marshal(map[string]any{
+		"id": "chatcmpl-fake", "object": "chat.completion", "model": "fake",
+		"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls", "message": map[string]any{
+			"role": "assistant", "content": nil,
+			"tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": name, "arguments": args}}},
+		}}},
+		"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// echoTool is a typed tool that answers with its input.
+type echoInput struct {
+	Text string `json:"text"`
+}
+
+func echoTool() fantasy.AgentTool {
+	return fantasy.NewAgentTool("echo", "echo the text", func(_ context.Context, in echoInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		return fantasy.NewTextResponse(in.Text), nil
+	})
+}
+
+// assertStartsWithSystem checks every recorded request of a turn.
+func assertStartsWithSystem(t *testing.T, fake *fakeChat, want string) {
+	t.Helper()
+	for i := range fake.count() {
+		raw, err := json.Marshal(fake.request(t, i)["messages"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		}
+		if err = json.Unmarshal(raw, &messages); err != nil || len(messages) < 2 {
+			t.Fatalf("request %d messages: %s", i, raw)
+		}
+		if messages[0].Role != "system" || messages[0].Content != want {
+			t.Errorf("request %d does not start with the system prompt: %+v", i, messages[0])
+		}
+	}
+}
+
+// Wire level: every request of a turn starts with the system prompt, with
+// and without a tool-call loop.
+func TestEveryRequestStartsWithTheSystemPrompt(t *testing.T) {
+	const system = "be neroka, lowercase"
+	t.Run("without tool", func(t *testing.T) {
+		fake := newFakeChat(t, script{body: chatCompletion("hey")})
+		out, err := mustGenerator(t, fake.URL).Complete(context.Background(), agent.Completion{
+			System: system, Messages: []fantasy.Message{fantasy.NewUserMessage("friend wrote:\nhey")},
+		})
+		if err != nil || out.Text != "hey" || fake.count() != 1 {
+			t.Fatalf("text %q err %v requests %d", out.Text, err, fake.count())
+		}
+		assertStartsWithSystem(t, fake, system)
+	})
+	t.Run("with a tool-call loop", func(t *testing.T) {
+		fake := newFakeChat(t, script{body: toolCallCompletion("echo", `{"text":"hi"}`)}, script{body: chatCompletion("hey you")})
+		out, err := mustGenerator(t, fake.URL).Complete(context.Background(), agent.Completion{
+			System: system, Messages: []fantasy.Message{fantasy.NewUserMessage("friend wrote:\nhey")}, Tool: echoTool(),
+		})
+		if err != nil || out.Text != "hey you" || fake.count() != 2 {
+			t.Fatalf("text %q err %v requests %d", out.Text, err, fake.count())
+		}
+		assertStartsWithSystem(t, fake, system)
+	})
+}
