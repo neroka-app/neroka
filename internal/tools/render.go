@@ -13,8 +13,9 @@ import (
 // Rules of the gate loop.
 const (
 	// MaxRegenerations is how often a failed identity check is answered with
-	// a new image: three images at most in one run.
-	MaxRegenerations = 2
+	// a new image: two images at most in one run. A wish that fails costs
+	// one image, not three.
+	MaxRegenerations = 1
 	// ReviewPassScore is the score a reviewed image needs to be accepted at
 	// once. Below it the image is kept as a candidate and regenerated.
 	ReviewPassScore = 80
@@ -101,7 +102,7 @@ type Rendered struct {
 	SidecarPath string `json:"sidecar,omitempty"`
 }
 
-// Render generates the image, checks it, regenerates at most twice on a
+// Render generates the image, checks it, regenerates at most once on a
 // failed identity check, and saves the accepted image with its sidecar. The
 // identity reference is attached to every image call: without one nothing is
 // generated (WR-017). An image that reads as minor-coded is discarded at

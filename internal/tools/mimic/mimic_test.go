@@ -253,7 +253,7 @@ func TestMimicGate(t *testing.T) {
 		{name: "identity mismatch is not sent",
 			chat:   []tooltest.ChatStep{{Content: goodPlan}, {Content: failGate}, {Content: failGate}, {Content: failGate}},
 			images: []tooltest.ImageStep{{Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}, {Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}, {Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}},
-			code:   tools.CodeIdentityMismatch, calls: 3},
+			code:   tools.CodeIdentityMismatch, calls: tools.MaxRegenerations + 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
