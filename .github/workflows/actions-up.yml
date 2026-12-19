@@ -3,6 +3,12 @@
 # version comment. One pull request on the branch chore/actions-up carries
 # the result; it runs ci and integration like any other and is merged by
 # hand until auto-merge is switched on. Nothing changes: nothing happens.
+#
+# The workflow token cannot push changes to workflow files ("workflows"
+# permission), so pushing the branch and opening the pull request needs the
+# secret ACTIONS_UP_TOKEN: a fine-grained token or GitHub App token with
+# contents: write, pull-requests: write and workflows: write on this
+# repository. Without it the job fails with a clear message.
 name: actions-up
 
 on:
@@ -44,9 +50,10 @@ jobs:
       - name: pull request
         if: steps.changes.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ACTIONS_UP_TOKEN }}
         run: |
           set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::secret ACTIONS_UP_TOKEN is not set: the workflow token cannot push workflow files. Add a token with contents, pull-requests and workflows write access."; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B chore/actions-up
