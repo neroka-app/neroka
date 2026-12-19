@@ -20,10 +20,10 @@ on:
         description: The image to test, neroka/neroka@sha256:...
         required: true
       picture:
-        type: string
+        type: boolean
         description: true orders one real picture (pushes to main); false runs the dry path at a zero cap
         required: false
-        default: "false"
+        default: false
     secrets:
       DISCORD_BOT_TOKEN:
         required: true
@@ -152,7 +152,7 @@ jobs:
           NEROKA_INTEGRATION_HEALTH: http://127.0.0.1:8080/healthz
           # real: one picture is ordered from the provider (pushes to main);
           # dry: the flow stops at the spend cap (pull requests)
-          NEROKA_INTEGRATION_PICTURE: ${{ inputs.picture == 'true' && 'real' || 'dry' }}
+          NEROKA_INTEGRATION_PICTURE: ${{ inputs.picture && 'real' || 'dry' }}
         run: |
           go test -tags=integration -v -count=1 -timeout 20m ./integration/...
       - name: image tool costs
