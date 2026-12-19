@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/disgoorg/disgo"
@@ -16,18 +17,25 @@ import (
 	"github.com/neroka-app/neroka/internal/config"
 )
 
-// RESTSender sends through disgo's REST client.
+// RESTSender sends through disgo's REST client. Calls are serialised: the
+// REST rate limiter of disgo v0.20 is not safe for concurrent requests
+// (see docs/known-issues.md), and her traffic is a few requests per turn.
 type RESTSender struct {
 	Rest rest.Rest
+	mu   sync.Mutex
 }
 
 // TriggerTyping implements Sender.
-func (s RESTSender) TriggerTyping(ctx context.Context, channelID snowflake.ID) error {
+func (s *RESTSender) TriggerTyping(ctx context.Context, channelID snowflake.ID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.Rest.SendTyping(channelID, rest.WithCtx(ctx))
 }
 
 // CreateMessage implements Sender.
-func (s RESTSender) CreateMessage(ctx context.Context, channelID snowflake.ID, message discord.MessageCreate) (*discord.Message, error) {
+func (s *RESTSender) CreateMessage(ctx context.Context, channelID snowflake.ID, message discord.MessageCreate) (*discord.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.Rest.CreateMessage(channelID, message, rest.WithCtx(ctx))
 }
 
@@ -57,17 +65,17 @@ func New(cfg config.Config, responder Responder, log *slog.Logger, version, comm
 		bot.WithEventListenerFunc(router.OnMessageCreate),
 		bot.WithGatewayConfigOpts(
 			gateway.WithIntents(gateway.IntentGuildMessages, gateway.IntentMessageContent),
-			gateway.WithAutoReconnect(true),
 		),
 	}
 	client, err := disgo.New(cfg.DiscordToken, append(base, opts...)...)
 	if err != nil {
 		return nil, err
 	}
+	sender := &RESTSender{Rest: client.Rest}
 	router.BotID = client.ID()
-	router.Sender = RESTSender{Rest: client.Rest}
+	router.Sender = sender
 	return &Client{bot: client, router: router, log: log, notice: &StartupNotice{
-		Sender:        RESTSender{Rest: client.Rest},
+		Sender:        sender,
 		Channels:      cfg.Channels,
 		OpsChannel:    cfg.OpsChannel,
 		Version:       version,

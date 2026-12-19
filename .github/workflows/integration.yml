@@ -4,6 +4,10 @@
 #
 # Secrets are only available to branches of this repository. A pull request
 # from a fork fails with a clear message instead of running half a suite.
+# The test setup is created per run through the Discord API with the bot
+# token: the `ci-tests` channel (guild 1583232406943564019) is found or
+# created, a webhook `neroka-ci-<run id>` is created for the run and deleted
+# in an always step. No repository secret or variable is written.
 name: Integration
 
 on:
@@ -58,33 +62,23 @@ jobs:
         id: infra
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          STORED_CHANNEL: ${{ vars.CI_CHANNEL_ID }}
-          STORED_WEBHOOK: ${{ secrets.DISCORD_CI_WEBHOOK_URL }}
           API: https://discord.com/api/v10
         run: |
           set -euo pipefail
           api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
-          # The workflow token cannot write repository secrets or variables,
-          # so the channel id and the webhook URL are stored once by an
-          # operator (see README); when they are missing the job creates the
-          # test infrastructure itself and uses it for this run.
-          channel="$STORED_CHANNEL"
-          webhook="$STORED_WEBHOOK"
-          if [ -z "$channel" ] || [ -z "$webhook" ]; then
-            all_channels="$(api "$API/guilds/$TEST_GUILD/channels")"
-            channel="$(jq -r '.[] | select(.name=="ci-tests") | .id' <<< "$all_channels")"
-            if [ -z "$channel" ]; then
-              channel="$(api -X POST -d '{"name":"ci-tests"}' "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
-            fi
-            webhook="$(api "$API/guilds/$TEST_GUILD/webhooks" | jq -r --arg c "$channel" '.[] | select(.channel_id==$c and .name=="neroka-ci") | .url')"
-            if [ -z "$webhook" ]; then
-              webhook="$(api -X POST -d '{"name":"neroka-ci"}' "$API/channels/$channel/webhooks" | jq -r .url)"
-            fi
-            echo "::warning::CI_CHANNEL_ID or DISCORD_CI_WEBHOOK_URL is not stored; created or reused the test infrastructure for this run. Store them with: gh variable set CI_CHANNEL_ID --body <channel id> && gh secret set DISCORD_CI_WEBHOOK_URL < webhook url"
+          channel="$(api "$API/guilds/$TEST_GUILD/channels" | jq -r '.[] | select(.name=="ci-tests") | .id')"
+          if [ -z "$channel" ]; then
+            channel="$(api -X POST -d '{"name":"ci-tests"}' "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
           fi
-          echo "::add-mask::$webhook"
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "webhook=$webhook" >> "$GITHUB_OUTPUT"
+          name="neroka-ci-$GITHUB_RUN_ID"
+          body="$(jq -n --arg name "$name" '{name: $name}')"
+          webhook="$(api -X POST -d "$body" "$API/channels/$channel/webhooks")"
+          {
+            echo "channel=$channel"
+            echo "webhook_id=$(jq -r .id <<< "$webhook")"
+            echo "webhook=$(jq -r .url <<< "$webhook")"
+          } >> "$GITHUB_OUTPUT"
+          echo "::add-mask::$(jq -r .url <<< "$webhook")"
       - name: start container
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
@@ -119,3 +113,11 @@ jobs:
       - name: stop container
         if: always()
         run: docker rm -f neroka
+      - name: delete webhook
+        if: always()
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          test -n "${{ steps.infra.outputs.webhook_id }}" || exit 0
+          curl -fsS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+            "https://discord.com/api/v10/webhooks/${{ steps.infra.outputs.webhook_id }}" || echo "::warning::could not delete the CI webhook"

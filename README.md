@@ -142,10 +142,21 @@ status checks: `ci` (gofmt, vet, golangci-lint, tests, build, Docker
 build), `integration` (real Discord, against the image built in the
 runner), and `image` on `main` (amd64 and arm64, pushed after CI as
 `neroka/neroka:main` and `:sha-<short commit>`). With the checks green a
-pull request auto-merges; a deploy follows the image on `main`. The
+pull request auto-merges; a deploy follows the image on `main`. Secrets and variables the
+workflows use: `DISCORD_BOT_TOKEN` and `ZAI_API_KEY` (secrets) and, for
+the image push, `DOCKER_PASSWORD` (secret) and `DOCKER_USERNAME`
+(variable). The integration job creates its own test setup per run
+through the Discord API: the `ci-tests` channel is found or created and
+a webhook is created for the run and deleted afterwards; nothing is
+stored in the repository. The
 integration job needs the repository secrets, so a pull request from a
 fork fails with a clear message instead of running half a suite; nothing
 uses `pull_request_target`.
+
+## Known issues
+
+[docs/known-issues.md](docs/known-issues.md) records the disgo data
+races and how the service works around them.
 
 ## Security notes
 
