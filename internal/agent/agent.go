@@ -171,9 +171,10 @@ var toolText = regexp.MustCompile(`(?s)\b[A-Za-z_]\w*\s*[:(]?\s*\{\s*"|take_a_pi
 // Such a text never reaches a channel.
 func LooksLikeToolCall(text string) bool { return toolText.MatchString(text) }
 
-// notHerLine marks an answer that is a malformed tool call rather than a line
-// of hers: a tool name, a bracket at its start, a field of the call.
-var notHerLine = regexp.MustCompile(`(?i)take_a_picture|look_at_image|restyle_image|^\s*[<{]|\[say\b|\bwish\b|"say"`)
+// notHerLine marks an answer that is a malformed tool call or a made-up
+// failure rather than a line of hers: a tool name, a bracket at its start, a
+// field of the call, the camera.
+var notHerLine = regexp.MustCompile(`(?i)take_a_picture|look_at_image|restyle_image|^\s*[<{]|\[say\b|\bwish\b|"say"|\bcamera\b`)
 
 // herSay is the model's line for the acknowledgement of a picture the harness
 // orders: her answer, when it is one short line that does not talk about a

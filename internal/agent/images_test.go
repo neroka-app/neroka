@@ -133,6 +133,8 @@ func TestPictureWishAnsweredWithTalkAloneIsOrderedByTheHarness(t *testing.T) {
 		{"nothing left of the wish", "can you send a pic?", "one sec", "surprise me: your pick of place and mood", "one sec", true},
 		{"a malformed call is not her line", "take a picture of yourself on a rooftop at golden hour",
 			"take_a_picture [say: \"one sec\"] [wish: \"me on a rooftop\"]", "on a rooftop at golden hour", "", true},
+		{"a dead camera is not her line", "take a picture of yourself at the beach",
+			"camera's dead, oppa. you get the description instead: me at the beach", "at the beach", "", true},
 		{"a question about pictures", "did you take a picture yesterday?", "at the beach", "", "", false},
 		{"a negation", "don't take a picture now", "fine, none", "", "", false},
 		{"small talk", "what are you up to tonight?", "not much", "", "", false},
