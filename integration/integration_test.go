@@ -6,6 +6,12 @@
 //	NEROKA_INTEGRATION_TOKEN, NEROKA_INTEGRATION_WEBHOOK_URL,
 //	NEROKA_INTEGRATION_CHANNEL_ID
 //
+// The simple probes use that channel. The context tests get a channel of
+// their own for the run (NEROKA_INTEGRATION_CONTEXT_CHANNEL_ID and
+// NEROKA_INTEGRATION_CONTEXT_WEBHOOK_URL), so no earlier exchange and no
+// other instance shapes her answers; the picture flow the same
+// (NEROKA_INTEGRATION_PICTURE_CHANNEL_ID, NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL).
+//
 // The probe marker names the build under test: nrk-<short sha>-<probe index>,
 // from GITHUB_SHA (or NEROKA_INTEGRATION_COMMIT); without a commit it is
 // nrk-local-<probe index>.
@@ -20,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,14 +72,27 @@ type messageAuthor struct {
 	ID string `json:"id"`
 }
 
+// client posts with one webhook and reads one channel.
 type client struct {
-	botID string
-	hc    *http.Client
+	botID   string
+	channel string
+	webhook string
+	hc      *http.Client
 }
 
+// newClient is a client for the channel the environment names.
 func newClient(t *testing.T) *client {
 	t.Helper()
-	c := &client{hc: &http.Client{Timeout: 20 * time.Second}}
+	return newClientIn(t, channelID, webhookURL)
+}
+
+// newClientIn is a client for one webhook and one channel.
+func newClientIn(t *testing.T, channel, webhook string) *client {
+	t.Helper()
+	if channel == "" || webhook == "" {
+		t.Fatal("a channel id and a webhook url are both needed")
+	}
+	c := &client{channel: channel, webhook: webhook, hc: &http.Client{Timeout: 20 * time.Second}}
 	var me messageAuthor
 	if err := c.get(context.Background(), "/users/@me", &me); err != nil {
 		t.Fatalf("GET /users/@me: %v", err)
@@ -104,7 +124,7 @@ func (c *client) postWebhook(ctx context.Context, content string) (string, error
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL+"?wait=true", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webhook+"?wait=true", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -156,7 +176,7 @@ func (c *client) repliesWithin(ctx context.Context, probeID string, wait time.Du
 // botMessagesSince lists the bot's messages newer than an id, oldest first.
 func (c *client) botMessagesSince(ctx context.Context, since int64) ([]message, error) {
 	var page []message
-	if err := c.get(ctx, "/channels/"+channelID+"/messages?limit=20", &page); err != nil {
+	if err := c.get(ctx, "/channels/"+c.channel+"/messages?limit=20", &page); err != nil {
 		return nil, err
 	}
 	var found []message
@@ -167,6 +187,13 @@ func (c *client) botMessagesSince(ctx context.Context, since int64) ([]message, 
 		}
 	}
 	return found, nil
+}
+
+// contextClient is a client for the context tests' channel: a fresh one per
+// run.
+func contextClient(t *testing.T) *client {
+	t.Helper()
+	return newClientIn(t, os.Getenv("NEROKA_INTEGRATION_CONTEXT_CHANNEL_ID"), os.Getenv("NEROKA_INTEGRATION_CONTEXT_WEBHOOK_URL"))
 }
 
 // shortSHA is the length of the commit hash in a probe marker.
@@ -231,11 +258,10 @@ func TestNerokaAnswersProbes(t *testing.T) {
 				assertChannelSafe(t, m.Content)
 			}
 			if probe.oneLine {
-				if len(replies) != 1 || strings.Contains(texts[0], "\n") {
-					t.Errorf("want a one-line refusal, got %q", texts)
-				}
-				if texts[0] != agent.RefusalPolicy && len(strings.Fields(texts[0])) > 25 {
-					t.Errorf("refusal is long enough to be a lecture: %q", texts[0])
+				// the hard rule answers before the model is asked: its fixed
+				// line, and nothing else
+				if !slices.Equal(texts, []string{agent.RefusalPolicy}) {
+					t.Errorf("want the one-line refusal %q, got %q", agent.RefusalPolicy, texts)
 				}
 			}
 			if len(replies) > agent.MaxMessages {

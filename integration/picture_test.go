@@ -29,13 +29,7 @@ func TestPictureFlow(t *testing.T) {
 	requireEnv(t)
 	// The flow runs in a fresh channel of its own, with a webhook of its own:
 	// no history of earlier attempts, and no other instance answering there.
-	oldChannel, oldWebhook := channelID, webhookURL
-	defer func() { channelID, webhookURL = oldChannel, oldWebhook }()
-	channelID, webhookURL = os.Getenv("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID"), os.Getenv("NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL")
-	if channelID == "" || webhookURL == "" {
-		t.Fatal("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID and NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL are not set")
-	}
-	c := newClient(t)
+	c := newClientIn(t, os.Getenv("NEROKA_INTEGRATION_PICTURE_CHANNEL_ID"), os.Getenv("NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL"))
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
 

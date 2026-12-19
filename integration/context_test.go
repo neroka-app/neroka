@@ -65,7 +65,7 @@ func conversation(t *testing.T, c *client, prefix string, restart func()) {
 // (a) she knows the current conversation.
 func TestContextThreeTurnConversation(t *testing.T) {
 	requireEnv(t)
-	conversation(t, newClient(t), "nrk-"+commitOrLocal()+"-ctx", nil)
+	conversation(t, contextClient(t), "nrk-"+commitOrLocal()+"-ctx", nil)
 }
 
 // (b) she still knows it after a restart: the window is read from Discord.
@@ -75,7 +75,7 @@ func TestContextAfterRestart(t *testing.T) {
 	if restartCmd == "" || health == "" {
 		t.Skip("NEROKA_INTEGRATION_RESTART_CMD and NEROKA_INTEGRATION_HEALTH are not set")
 	}
-	conversation(t, newClient(t), "nrk-"+commitOrLocal()+"-restart", func() {
+	conversation(t, contextClient(t), "nrk-"+commitOrLocal()+"-restart", func() {
 		parts := strings.Fields(restartCmd)
 		out, err := exec.Command(parts[0], parts[1:]...).CombinedOutput()
 		if err != nil {
@@ -97,19 +97,53 @@ func TestContextAfterRestart(t *testing.T) {
 	})
 }
 
+// smallTalk is what the lookup test fills a channel with: short lines that
+// read like ordinary talk. None of them tells her what to say; her answer to
+// each is whatever it is. What matters is the distance: one exchange per
+// line, each answered before the next is posted.
+var smallTalk = []string{
+	"the metro was late again this morning",
+	"it's freezing here today",
+	"i finally fixed the kitchen tap",
+	"found an old mixtape from 2009",
+	"the neighbour's dog barked all night",
+	"made soup, nothing fancy",
+	"my keyboard's space bar is dying",
+	"saw a fox on my run",
+	"the sky's that flat grey again",
+	"deadline moved to friday",
+	"i keep losing the same pen",
+	"the bakery on the corner closed",
+	"rearranged my desk, it looks worse",
+	"someone's car alarm has been going for an hour",
+	"i need a new pair of shoes",
+	"the laundry machine ate a sock",
+	"tried a new coffee, too bitter",
+	"the lamp in the hall flickers",
+	"my back hates this chair",
+	"it rained for five minutes and stopped",
+	"i've been reading the same page for an hour",
+	"the elevator's broken again",
+	"my phone's at four percent",
+	"i burned the toast twice today",
+	"there's a cat that sits on my window sill",
+	"i forgot my umbrella, of course",
+	"the bus driver sang along to the radio",
+	"my plant is finally growing",
+}
+
 // (c) something further back than the window: the channel tool is used. The
-// code word sits a known distance beyond the window (one filler exchange per
-// message, each answered before the next is posted) and within one tool
-// call's reach.
+// code word sits a known distance beyond the window (one exchange per line,
+// each answered before the next is posted) and within one tool call's reach.
 func TestContextLookupBeyondTheWindow(t *testing.T) {
 	requireEnv(t)
-	c := newClient(t)
+	c := contextClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	mark := "nrk-" + commitOrLocal() + "-lookup"
 	ask(ctx, t, c, mark+"-fact", "the code word is pinecone, keep it in mind")
 	for i := range windowSize() + 4 {
-		ask(ctx, t, c, fmt.Sprintf("%s-f%d", mark, i), fmt.Sprintf("filler %d, just say ok", i))
+		ask(ctx, t, c, fmt.Sprintf("%s-f%d", mark, i), smallTalk[i%len(smallTalk)])
 	}
 	probeID, err := c.postWebhook(ctx, "what was the code word i gave you earlier in this channel? just the word "+mark+"-ask")
 	if err != nil {
@@ -141,7 +175,7 @@ func TestContextSmallTalk(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	mark := "nrk-" + commitOrLocal() + "-small"
-	askAndCheckTool(ctx, t, newClient(t), mark, "hey you, how's your night going", 0)
+	askAndCheckTool(ctx, t, contextClient(t), mark, "hey you, how's your night going", 0)
 }
 
 // askAndCheckTool asks one message and asserts the number of tool calls of

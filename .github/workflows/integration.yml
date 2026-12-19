@@ -9,7 +9,10 @@
 # The test setup is created per run through the Discord API with the bot
 # token: the `ci-tests` channel (guild 1583232406943564019) is found or
 # created, a webhook `neroka-ci-<run id>` is created for the run and deleted
-# in an always step. No repository secret or variable is written.
+# in an always step. The context tests (`ci-<run id>`) and the picture flow
+# (`ci-picture-<run id>`) each get a fresh channel for the run, deleted
+# afterwards; the messages this run leaves in `ci-tests` are deleted too. No
+# repository secret or variable is written.
 name: Integration
 
 on:
@@ -98,6 +101,10 @@ jobs:
           # no other instance answers in it
           picture="$(api -X POST -d "{\"name\":\"ci-picture-$GITHUB_RUN_ID\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
           picture_webhook="$(api -X POST -d "$body" "$API/channels/$picture/webhooks")"
+          # a fresh channel for the context tests too, with a webhook of its
+          # own: no earlier exchange in their way
+          context="$(api -X POST -d "{\"name\":\"ci-$GITHUB_RUN_ID\"}" "$API/guilds/$TEST_GUILD/channels" | jq -r .id)"
+          context_webhook="$(api -X POST -d "$body" "$API/channels/$context/webhooks")"
           {
             echo "channel=$channel"
             echo "webhook_id=$(jq -r .id <<< "$webhook")"
@@ -105,9 +112,14 @@ jobs:
             echo "picture_channel=$picture"
             echo "picture_webhook_id=$(jq -r .id <<< "$picture_webhook")"
             echo "picture_webhook=$(jq -r .url <<< "$picture_webhook")"
+            echo "context_channel=$context"
+            echo "context_webhook=$(jq -r .url <<< "$context_webhook")"
+            # ci-tests keeps its history; what comes after this is the run's
+            echo "clean_after=$(api "$API/channels/$channel" | jq -r .last_message_id)"
           } >> "$GITHUB_OUTPUT"
           echo "::add-mask::$(jq -r .url <<< "$webhook")"
           echo "::add-mask::$(jq -r .url <<< "$picture_webhook")"
+          echo "::add-mask::$(jq -r .url <<< "$context_webhook")"
       # The image tools need their assets, which are private data in no
       # repository of this project: the prompt fragments, the modifier files
       # and the identity references come from the owner's public prior-art
@@ -141,7 +153,7 @@ jobs:
             -e NEROKA_NANOGPT_API_KEY="$NANOGPT_API_KEY" \
             "${cap_args[@]}" \
             -e NEROKA_GUILDS="$TEST_GUILD" \
-            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }},${{ steps.infra.outputs.picture_channel }}" \
+            -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }},${{ steps.infra.outputs.picture_channel }},${{ steps.infra.outputs.context_channel }}" \
             -e NEROKA_LOG_LEVEL=debug \
             -e NEROKA_CONTEXT_MESSAGES="${NEROKA_CI_CONTEXT_MESSAGES:-10}" \
             "$IMAGE"
@@ -165,6 +177,8 @@ jobs:
           NEROKA_INTEGRATION_PICTURE: ${{ inputs.picture && 'real' || 'dry' }}
           NEROKA_INTEGRATION_PICTURE_CHANNEL_ID: ${{ steps.infra.outputs.picture_channel }}
           NEROKA_INTEGRATION_PICTURE_WEBHOOK_URL: ${{ steps.infra.outputs.picture_webhook }}
+          NEROKA_INTEGRATION_CONTEXT_CHANNEL_ID: ${{ steps.infra.outputs.context_channel }}
+          NEROKA_INTEGRATION_CONTEXT_WEBHOOK_URL: ${{ steps.infra.outputs.context_webhook }}
         run: |
           go test -tags=integration -v -count=1 -timeout 20m ./integration/...
       - name: image tool costs
@@ -181,14 +195,33 @@ jobs:
       - name: stop container
         if: always() && steps.secrets.outputs.skip != 'true'
         run: docker rm -f neroka
-      - name: delete webhook and picture channel
+      - name: delete webhooks and channels, clean ci-tests
         if: always() && steps.secrets.outputs.skip != 'true'
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
-          test -n "${{ steps.infra.outputs.picture_channel }}" || exit 0
-          curl -fsS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
-            "https://discord.com/api/v10/channels/${{ steps.infra.outputs.picture_channel }}" || echo "::warning::could not delete the picture channel"
+          API=https://discord.com/api/v10
+          bot() { curl -sS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" "$@"; }
+          api() { curl -fsS -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" "$@"; }
+          for channel in "${{ steps.infra.outputs.picture_channel }}" "${{ steps.infra.outputs.context_channel }}"; do
+            test -n "$channel" || continue
+            bot "$API/channels/$channel" || echo "::warning::could not delete channel $channel"
+          done
           test -n "${{ steps.infra.outputs.webhook_id }}" || exit 0
-          curl -fsS -X DELETE -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
-            "https://discord.com/api/v10/webhooks/${{ steps.infra.outputs.webhook_id }}" || echo "::warning::could not delete the CI webhook"
+          bot "$API/webhooks/${{ steps.infra.outputs.webhook_id }}" || echo "::warning::could not delete the CI webhook"
+          # ci-tests keeps its history; the messages of this run go
+          after="${{ steps.infra.outputs.clean_after }}"
+          test "$after" != "null" || after=""
+          while test -n "$after"; do
+            ids="$(api "$API/channels/${{ steps.infra.outputs.channel }}/messages?limit=100&after=$after" | jq -r '.[].id')"
+            test -n "$ids" || break
+            newest="$(sort -n <<< "$ids" | tail -n 1)"
+            if test "$(wc -l <<< "$ids")" -gt 1; then
+              api -X POST -d "{\"messages\":$(jq -R . <<< "$ids" | jq -s .)}" \
+                "$API/channels/${{ steps.infra.outputs.channel }}/messages/bulk-delete" || { echo "::warning::could not clean ci-tests"; break; }
+            else
+              bot "$API/channels/${{ steps.infra.outputs.channel }}/messages/$newest" || { echo "::warning::could not clean ci-tests"; break; }
+            fi
+            test "$newest" != "$after" || break
+            after="$newest"
+          done
