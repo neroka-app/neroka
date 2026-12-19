@@ -71,7 +71,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B chore/actions-up
           git commit -am "chore: update GitHub Actions pins"
-          git push --force-with-lease origin chore/actions-up
+          # the token reaches git through gh's credential helper, never on a
+          # command line or in a URL
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --force-with-lease origin chore/actions-up
           {
             echo "Weekly update of the pinned GitHub Actions with actions-up."
             echo
