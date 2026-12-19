@@ -60,12 +60,12 @@ template (10 GB), which every Starter plan includes. Larger plans: `STARTER-2xCP
 
 The state is local: `infra/terraform.tfstate`, ignored by Git.
 
-- Only one operator at a time; the others refresh with `tofu apply` only after the backup is current.
+- Not shared: apply from one machine at a time.
 - Backup: after every apply, copy the state to `$HOME/neroka-working-set/infra/` on the
   administrator's machine (directory mode 0700):
   `tofu state pull > "$HOME/neroka-working-set/infra/terraform.tfstate"`.
-- To restore on a new machine: create that directory, copy the backup back to
-  `infra/terraform.tfstate`, run `tofu init`, and `tofu plan` reports no changes.
+- On another machine: copy the backup to `infra/terraform.tfstate`, run `tofu init`, and
+  `tofu plan` reports no changes.
 - The state holds no secrets: the tokens come from the environment and are never stored, the
   root login is by SSH key only (no password is generated), and the user data is public.
 
