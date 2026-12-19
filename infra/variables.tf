@@ -1,7 +1,7 @@
 variable "zone" {
   description = "UpCloud zone the server runs in."
   type        = string
-  default     = "de-fra1"
+  default     = "us-nyc1"
 }
 
 variable "plan" {
