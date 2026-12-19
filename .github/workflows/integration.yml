@@ -24,6 +24,8 @@ on:
         required: true
       ZAI_API_KEY:
         required: true
+      NANOGPT_API_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -38,12 +40,13 @@ concurrency:
 env:
   IMAGE: ${{ inputs.image }}
   TEST_GUILD: "1583232406943564019"
+  PICTURE: ${{ inputs.picture }}
 
 jobs:
   integration:
     name: integration
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -90,16 +93,38 @@ jobs:
             echo "webhook=$(jq -r .url <<< "$webhook")"
           } >> "$GITHUB_OUTPUT"
           echo "::add-mask::$(jq -r .url <<< "$webhook")"
+      # The image tools need their assets, which are private data in no
+      # repository of this project: the prompt fragments, the modifier files
+      # and the identity references come from the owner's public prior-art
+      # checkouts. They are imported into a data directory that is mounted
+      # into the container and dropped with the job.
+      - name: image tool assets
+        if: steps.secrets.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p prior ci-data
+          for repo in photobooth-rs loupe-rs mimic; do
+            git clone --quiet --depth 1 "https://github.com/vreid/$repo.git" "prior/$repo"
+          done
+          make assets SRC="$PWD/prior" NEROKA_ASSETS_DIR="$PWD/ci-data/assets"
       - name: start container
         if: steps.secrets.outputs.skip != 'true'
         env:
           NEROKA_CI_CONTEXT_MESSAGES: ${{ vars.NEROKA_CI_CONTEXT_MESSAGES || '10' }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          NANOGPT_API_KEY: ${{ secrets.NANOGPT_API_KEY }}
         run: |
+          # Without a picture allowed, the day's image spend is capped at
+          # zero: the flow runs up to the provider call and stops there.
+          cap_args=(-e NEROKA_IMAGE_DAILY_CAP_USD=0)
+          if [ "$PICTURE" = "true" ]; then cap_args=(); fi
           docker run -d --name neroka -p 127.0.0.1:8080:8080 \
+            --user "$(id -u):$(id -g)" -v "$PWD/ci-data:/data" \
             -e NEROKA_DISCORD_TOKEN="$DISCORD_BOT_TOKEN" \
             -e NEROKA_ZAI_API_KEY="$ZAI_API_KEY" \
+            -e NEROKA_NANOGPT_API_KEY="$NANOGPT_API_KEY" \
+            "${cap_args[@]}" \
             -e NEROKA_GUILDS="$TEST_GUILD" \
             -e NEROKA_CHANNELS="${{ steps.infra.outputs.channel }}" \
             -e NEROKA_LOG_LEVEL=debug \
@@ -120,8 +145,14 @@ jobs:
           NEROKA_INTEGRATION_LOG_CMD: docker logs neroka
           NEROKA_INTEGRATION_RESTART_CMD: docker restart neroka
           NEROKA_INTEGRATION_HEALTH: http://127.0.0.1:8080/healthz
+          # real: one picture is ordered from the provider (pushes to main);
+          # dry: the flow stops at the spend cap (pull requests)
+          NEROKA_INTEGRATION_PICTURE: ${{ inputs.picture == 'true' && 'real' || 'dry' }}
         run: |
-          go test -tags=integration -v -count=1 -timeout 15m ./integration/...
+          go test -tags=integration -v -count=1 -timeout 20m ./integration/...
+      - name: image tool costs
+        if: always() && steps.secrets.outputs.skip != 'true'
+        run: docker logs neroka 2>&1 | grep '"msg":"image tool"' || echo "no image tool call in this run"
       - name: container logs
         if: failure() && steps.secrets.outputs.skip != 'true'
         run: docker logs neroka > container.log 2>&1 || true

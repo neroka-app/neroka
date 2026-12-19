@@ -118,6 +118,34 @@ type entry struct {
 	at   time.Time
 }
 
+// sameShare is how much two wishes must have in common to be the same wish.
+const sameShare = 0.75
+
+// same reports whether two wishes ask for the same picture: three quarters
+// of the shorter one's words are in the other, so a rephrased repeat counts.
+func same(a, b string) bool {
+	wa, wb := words(a), words(b)
+	if len(wa) == 0 || len(wb) == 0 {
+		return false
+	}
+	shared := 0
+	for w := range wa {
+		if _, in := wb[w]; in {
+			shared++
+		}
+	}
+	return float64(shared)/float64(min(len(wa), len(wb))) >= sameShare
+}
+
+// words are the lower-case words of a wish.
+func words(text string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for w := range strings.FieldsSeq(strings.ToLower(text)) {
+		out[strings.Trim(w, ".,!?;:\"")] = struct{}{}
+	}
+	return out
+}
+
 // New builds the toolkit. The caller holds nil for it when no key is set.
 func New(core *tools.Core, gate tools.Gater, tree *assets.Tree, poster Poster, log *slog.Logger) *Toolkit {
 	return &Toolkit{
@@ -264,17 +292,16 @@ func (t *Toolkit) path(ch snowflake.ID, id string) found {
 // repeat reports whether the same wish got its picture in this channel a
 // moment ago, so she does not send the same one twice.
 func (t *Toolkit) repeat(ch snowflake.ID, wish string) bool {
-	key := tools.Slug(wish)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	last, ok := t.last[ch]
-	return ok && last.wish == key && time.Since(last.at) < repeatFor
+	return ok && time.Since(last.at) < repeatFor && same(last.wish, wish)
 }
 
 func (t *Toolkit) remember(ch snowflake.ID, wish, path string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.last[ch] = entry{wish: tools.Slug(wish), at: time.Now()}
+	t.last[ch] = entry{wish: wish, at: time.Now()}
 	t.mine[ch] = path
 }
 

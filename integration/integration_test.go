@@ -48,10 +48,17 @@ func requireEnv(t *testing.T) {
 }
 
 type message struct {
-	Author    messageAuthor `json:"author"`
-	Content   string        `json:"content"`
-	ID        string        `json:"id"`
-	Timestamp time.Time     `json:"timestamp"`
+	Author      messageAuthor `json:"author"`
+	Content     string        `json:"content"`
+	ID          string        `json:"id"`
+	Timestamp   time.Time     `json:"timestamp"`
+	Attachments []attachment  `json:"attachments"`
+}
+
+// attachment is a file on a message: a picture she sent.
+type attachment struct {
+	ID       string `json:"id"`
+	Filename string `json:"filename"`
 }
 
 type messageAuthor struct {

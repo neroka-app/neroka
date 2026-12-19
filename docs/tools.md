@@ -5,7 +5,7 @@ Three tools of the earlier runtime, re-implemented in Go for this service:
 (a short wish becomes a picture of her) and `mimic` (a source photo is
 recreated with her as the person). This is phase A: the packages, their
 tests, the developer command `nerokatools` and the live verification.
-Wiring the tools into the model's tool loop is phase B, listed at the end.
+Their place in the model's tool loop is the last section.
 
 The originals are `photobooth-rs` and `loupe-rs` (Rust) and `mimic` (Go).
 They are prior art with good ideas, not a specification: the essential
@@ -371,46 +371,74 @@ The default image model was not verified live: it is region-blocked from
 this machine. What was verified with it: the request shape and the
 refusal path.
 
-## Phase B: what the wiring needs
+## In the model's tool loop (phase B)
 
-Not started; it begins when the channel tool has landed, because both
-touch `internal/agent`. The shape agreed with the owner:
+Wired: `internal/images` holds the three typed tools the model sees next to
+`read_earlier_messages`, registered only when `NEROKA_NANOGPT_API_KEY` is
+set.
 
-- The model gets three typed tools: `take_a_picture` (a short wish),
-  `look_at_image` (images she is sent or made, with an optional question)
-  and `restyle_image` (a source and a note). They wrap `photobooth.Run`,
-  `loupe.Describe` and `mimic.Run`; the input structs with their
-  `json` and `description` tags are in the packages.
-- A turn that will take longer than a few seconds first answers with one
-  short acknowledgement line in her voice, and the result follows as a
-  second message when it is ready. The harness posts both, not the model.
-- A picture goes to Discord only after the gate passed. A refused or
-  failed call becomes one plain line with its reason, never silence.
-- Without `NEROKA_NANOGPT_API_KEY` the three tools are disabled and the
-  model is told so on call (`disabled`).
-- Every call is logged with its cost, from the ledger entries.
+| Tool | Input | What happens |
+| ---- | ----- | ------------ |
+| `take_a_picture` | `wish`, `say`, optional `aspect_ratio` | one picture of her |
+| `look_at_image` | `image` (the id of `[image: id]`, or `mine`), optional `question`, `say` | a clinical answer, at most 600 characters, then the model replies |
+| `restyle_image` | `image`, optional `note`, `say` | the source recreated with her in it |
 
-Build once at start:
+The harness posts, not the model. When a call starts, `say` goes out at
+once: the model's own line, lower case, no markdown, the first line only. If
+it gave none, one fixed line is picked at random:
 
-    cfg := tools.FromEnv()
-    core := tools.NewCore(cfg, toolspolicy.New(policy.NewLists()))
-    tree, err := assets.Load(cfg.AssetsDir)
+- a picture: "one sec, oppa, getting my camera", "give me a minute, i'll be
+  right back with it", "hold on, this takes a moment", "on it. a picture
+  takes a minute or two", "wait right there, oppa"
+- a look: "let me look at that for a second", "looking now, one moment",
+  "hold on, let me take a proper look"
+
+The result follows as its own message when it is ready: the checked picture
+with a caption ("here you go, oppa", "what do you think?", "took it just for
+you", "there. all mine"), or one plain line: "no picture this time, oppa: "
+and the reason, lower case, at most 400 characters. The policy refusal and
+the spend cap end that way too. The turn ends there: the model is told to
+say nothing more, and its text is not sent. The acknowledgement is posted
+before any work starts, so it never comes after the result.
+
+The deadline of a turn moves at the acknowledgement: the model gets the
+turn timeout, then the work gets fifteen minutes from the moment she says
+she is on it. The typing indicator and the channel lock follow the turn. A
+picture is two messages in minutes, far below the rate limits.
+
+Pictures he sends are downloaded by the harness into `<data>/inbox/` under
+the attachment id and enter the conversation as `[image: <id>]`; the model
+never sees a URL. An older picture that was never downloaded is "not at
+hand" and she asks for it again. Her own pictures enter the window as
+`[picture]`, and the system note tells her not to make the same one twice;
+in code, the same wish within thirty minutes gets "i just sent you that
+one, oppa, it's right up there" instead of a second picture.
+
+Without a key the tools are not registered and a message that asks for a
+picture gets one line: "pictures are off right now, oppa. my camera is
+unplugged, so i can't make one or look at any". Every call is logged as
+`image tool` with its reason code, its cost and its latency.
+
+Build once at start, as `cmd/neroka` does:
+
+    core := tools.NewCore(tcfg, toolspolicy.New(policy.NewLists()))
+    tree, err := assets.Load(tcfg.AssetsDir)
     if err != nil {
         core = core.WithProblem(code, err.Error()) // assets_invalid or assets_changed
     }
-    gate := loupe.New(core, tree.Loupe)
-    pb := photobooth.New(core, gate, tree)
-    mm := mimic.New(core, gate, tree)
+    engine.Toolkit = images.New(core, loupe.New(core, tree.Loupe), tree, client.Poster(), log)
+    client.Router().Inbox = core.Store
 
-None of them fails to build; `tree` must be a non-nil `*assets.Tree`.
-fantasy v0.48.5 builds a typed tool with `fantasy.NewAgentTool[TInput]`.
-Return `fantasy.NewTextResponse(res.Text())` on success and
-`fantasy.NewTextErrorResponse(res.Text())` with a nil error on a refusal.
-A call needs its own deadline, not the turn's: two to eight minutes were
-seen, the worst case is three plans, three pictures and three checks.
-The two image tools must not run in parallel: the cap is not atomic across
-calls. `nerokatools --trace <file>` shows every provider exchange while
-wiring.
+The system note is `agent.ImageNote`. The service needs the asset tree in
+its data directory, on a volume: `make assets` writes it.
+
+Integration: one real picture per pipeline run, on pushes to `main` only; a
+pull request runs the dry path with the day's cap at zero, which exercises
+everything up to the provider call. The workflow imports the assets from the
+owner's public prior-art checkouts into a data directory that lives as long
+as the job. The test prints the acknowledgement latency, the delivery
+latency and the cost of the flow, and the run log lists every `image tool`
+line.
 
 ## Open
 

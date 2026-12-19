@@ -293,23 +293,37 @@ the request, never the struct handed to the provider.
 
 ## Image tools
 
-Three image tools are being ported into the service:
-`internal/tools/loupe` (describe a picture, check a generated one),
-`internal/tools/photobooth` (a short wish becomes a picture of her) and
-`internal/tools/mimic` (recreate a source photo with her in it), on a small
-NanoGPT client (`internal/nanogpt`) and an asset tree in the data directory
-(`internal/assets`). They are not yet wired into the model's tool loop.
-`cmd/nerokatools` runs each by hand:
+Three tools of the earlier runtime are part of the service:
+`take_a_picture` (a short wish becomes a picture of her, through
+`internal/tools/photobooth`), `look_at_image` (describe a picture or answer
+a question about it, through `internal/tools/loupe`) and `restyle_image`
+(recreate a source photo with her in it, through `internal/tools/mimic`).
+They sit on a small NanoGPT client (`internal/nanogpt`) and on an asset
+tree in the data directory (`internal/assets`), and are registered only
+when `NEROKA_NANOGPT_API_KEY` is set.
+
+- When a call starts, one short line goes to the channel at once: hers if
+  the model wrote one, else a fixed one in her voice. The result follows as
+  its own message: the picture, or one plain line with the reason. The
+  harness posts both.
+- Every picture is checked against her face reference before it is sent;
+  a picture that reads as minor-coded is deleted, one that could not be
+  checked is not sent.
+- A picture he sends is kept in the data directory and reaches the model as
+  `[image: id]`; her own pictures appear in the conversation as
+  `[picture]`, and the same wish does not get a second picture.
+- Images cost money: `NEROKA_IMAGE_DAILY_CAP_USD` (default 5.00) stops
+  generation for the UTC day, with a line that says so. Every call is
+  logged with its cost. The other variables are `NEROKA_NANOGPT_BASE_URL`,
+  `NEROKA_KIMI_MODEL`, `NEROKA_IMAGE_MODEL` and `NEROKA_ASSETS_DIR`.
 
     make build                              # bin/neroka and bin/nerokatools
     make assets SRC=<photobooth-rs, loupe-rs, mimic checkouts>
     nerokatools refs check                  # the references against their lock
     nerokatools photobooth "me at a beach"  # one wish, one picture
-    nerokatools loupe shot.jpg "what is it?"
-    nerokatools mimic photo.jpg             # recreate a source photo
     nerokatools ledger                      # what the day cost
 
-Their contract, configuration, rules and the live verification are in
+The contract, the rules, the configuration and the live verification are in
 [docs/tools.md](docs/tools.md). The reference images and the explicit
 prompts are private data in `<data dir>/assets`: never in this repository,
 never in the binary.

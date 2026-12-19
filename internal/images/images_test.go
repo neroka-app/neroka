@@ -162,7 +162,7 @@ func TestTakeAPictureAcknowledgesThenSends(t *testing.T) {
 	}
 	// the same wish again: no second picture
 	r.post.events = nil
-	r.run(t, "take_a_picture", `{"wish":"Me on a  ROOFTOP!"}`)
+	r.run(t, "take_a_picture", `{"wish":"me on a rooftop at golden hour, smiling"}`)
 	events = r.post.got()
 	if r.fake.ImageCalls() != 1 || len(events) != 2 || events[1] != "say: i just sent you that one, oppa, it's right up there" {
 		t.Errorf("a repeated wish: %d images, events %v", r.fake.ImageCalls(), events)
