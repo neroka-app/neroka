@@ -140,10 +140,13 @@ Work happens through pull requests. Every workflow runs on `pull_request`
 as well as on pushes to `main`, with stable job names that become required
 status checks: `ci` (gofmt, vet, golangci-lint, tests, build, Docker
 build), `integration` (real Discord, against the image built in the
-runner), and `image` on `main` (amd64 and arm64, pushed after CI as
-`neroka/neroka:main` and `:sha-<short commit>`). With the checks green a
-pull request auto-merges; a deploy follows the image on `main`. Secrets and variables the
-workflows use: `DISCORD_BOT_TOKEN` and `ZAI_API_KEY` (secrets) and, for
+runner), and `image` (amd64 and arm64; on `main` it is pushed after CI as
+`neroka/neroka:main`, `:latest` and `:sha-<short commit>`, with OCI
+labels from docker/metadata-action; on pull requests it is only built as
+`:pr-<number>`). With the checks green a pull request auto-merges; a
+deploy follows the image on `main`.
+
+Secrets and variables the workflows use: `DISCORD_BOT_TOKEN` and `ZAI_API_KEY` (secrets) and, for
 the image push, `DOCKER_PASSWORD` (secret) and `DOCKER_USERNAME`
 (variable). The integration job creates its own test setup per run
 through the Discord API: the `ci-tests` channel is found or created and
