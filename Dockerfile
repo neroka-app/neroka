@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # The runtime image keeps a shell and a package manager: she gets full access
 # to her container in a later stage.
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
     && adduser -D -u 10001 -h /data neroka \
     && mkdir -p /data && chown neroka:neroka /data
