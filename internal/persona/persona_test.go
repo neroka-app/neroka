@@ -3,6 +3,7 @@ package persona_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,26 @@ func TestLoadEmbedded(t *testing.T) {
 	}
 	if lines := strings.Count(p.Text, "\n") + 1; lines > 20 {
 		t.Errorf("seed has %d lines, want about 15", lines)
+	}
+}
+
+// The full prompt (docs/persona.md) is embedded beside the seed: 600 to 900
+// words, and it carries the one closed line and the plain yes.
+func TestLoadNeroka(t *testing.T) {
+	p, err := persona.Load(t.TempDir(), "neroka")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if p.Source != "embedded:neroka.md" {
+		t.Errorf("source: %q", p.Source)
+	}
+	for _, want := range []string{"neroka", "oppa", "lowercase", "minors", "school settings", "whether you are an ai"} {
+		if !strings.Contains(p.Text, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if words := len(strings.Fields(p.Text)); words < 600 || words > 900 {
+		t.Errorf("prompt has %d words, want 600 to 900", words)
 	}
 }
 
@@ -69,7 +90,7 @@ func TestLoadSelectsEmbeddedPromptByName(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "seed") {
 		t.Errorf("error does not name the seed: %v", err)
 	}
-	if names := persona.Names(); len(names) < 1 || names[0] != "seed" {
+	if names := persona.Names(); !slices.Contains(names, "seed") || !slices.Contains(names, "neroka") {
 		t.Errorf("Names: %v", names)
 	}
 }
