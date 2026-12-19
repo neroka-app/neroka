@@ -170,11 +170,14 @@ func TestTakeAPictureAcknowledgesThenSends(t *testing.T) {
 }
 
 func TestAcknowledgementIsFixedAndPlainWhenTheModelGivesNone(t *testing.T) {
-	r := wired(t, good(), []tooltest.ImageStep{picture()}, tooltest.Rule{})
-	r.run(t, "take_a_picture", `{"wish":"me on a rooftop"}`)
-	events := r.post.got()
-	if len(events) != 2 || !strings.HasPrefix(events[0], "say: ") || strings.ToLower(events[0]) != events[0] || !slices.Contains(ackLines, strings.TrimPrefix(events[0], "say: ")) {
-		t.Fatalf("events %v", events)
+	// no say, or a say that is a tool call rendered as text: one of the fixed lines
+	for _, in := range []string{`{"wish":"me on a rooftop"}`, `{"wish":"me on a rooftop","say":"take_a_picture{\"say\":\"climbing up for you\"}"}`} {
+		r := wired(t, good(), []tooltest.ImageStep{picture()}, tooltest.Rule{})
+		r.run(t, "take_a_picture", in)
+		events := r.post.got()
+		if len(events) != 2 || !strings.HasPrefix(events[0], "say: ") || strings.ToLower(events[0]) != events[0] || !slices.Contains(ackLines, strings.TrimPrefix(events[0], "say: ")) {
+			t.Fatalf("%s: events %v", in, events)
+		}
 	}
 }
 

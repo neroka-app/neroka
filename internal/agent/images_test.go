@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/neroka-app/neroka/internal/agent"
+	"github.com/neroka-app/neroka/internal/window"
 )
 
 // noteGenerator answers with fixed text and runs every tool of the
@@ -157,6 +159,105 @@ func TestPictureWishAnsweredWithTalkAloneIsOrderedByTheHarness(t *testing.T) {
 			}
 		})
 	}
+}
+
+// listGenerator offers the tools of the completion and runs none.
+type listGenerator struct{ names []string }
+
+func (*listGenerator) Generate(context.Context, string, string) (string, error) {
+	return "one sec", nil
+}
+
+func (g *listGenerator) Complete(_ context.Context, c agent.Completion) (agent.Outcome, error) {
+	for _, tool := range c.Tools {
+		g.names = append(g.names, tool.Info().Name)
+	}
+	return agent.Outcome{Text: "one sec"}, nil
+}
+
+// windowEngine is the engine as the service runs it: image tools and the
+// conversation window together.
+func windowEngine(gen agent.Generator, kit *pictureKit) *agent.Engine {
+	return &agent.Engine{System: "seed", Generator: gen, Toolkit: kit, Log: slog.New(slog.DiscardHandler),
+		Store: &fakeChannel{}, Builder: agent.NewWindowBuilder(window.Config{Messages: 3})}
+}
+
+var bothTools = []string{"take_a_picture", "read_earlier_messages"}
+
+func TestImageToolsStayOfferedWithTheWindow(t *testing.T) {
+	gen := &listGenerator{}
+	reply := windowEngine(gen, &pictureKit{}).Reply(context.Background(), agent.Request{Text: "what are you up to", Author: "ann", ChannelID: 1, MessageID: 2})
+	if !slices.Equal(gen.names, bothTools) || !slices.Equal(reply.Messages, []string{"one sec"}) {
+		t.Fatalf("tools offered %v, reply %+v; want the image tool beside the channel tool", gen.names, reply)
+	}
+}
+
+// A structured call with a say goes through the whole turn: the provider's
+// call, the tool, the acknowledgement, the model's last words. The call is
+// never text in the channel.
+func TestStructuredPictureCallRunsTheTool(t *testing.T) {
+	fake := newFakeChat(t,
+		script{body: toolCallCompletion("take_a_picture", `{"wish":"me on a rooftop","say":"climbing up for you, oppa"}`)},
+		script{body: chatCompletion("there it is")})
+	kit := &pictureKit{post: true}
+	reply := windowEngine(mustGenerator(t, fake.URL), kit).Reply(context.Background(),
+		agent.Request{Text: "take a picture of yourself on a rooftop", Author: "ann", ChannelID: 1, MessageID: 2})
+	if names := toolNames(t, fake.request(t, 0)); !slices.Equal(names, bothTools) {
+		t.Errorf("the provider was offered %v", names)
+	}
+	if len(kit.inputs) != 1 || !strings.Contains(kit.inputs[0], `"say":"climbing up for you, oppa"`) {
+		t.Errorf("the tool ran with %q", kit.inputs)
+	}
+	if reply.Outcome != agent.OutcomeTool || len(reply.Messages) != 0 || fake.count() != 2 {
+		t.Errorf("reply %+v after %d provider calls", reply, fake.count())
+	}
+}
+
+func TestToolCallRenderedAsTextNeverReachesTheChannel(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{`<take_a_picture say="hi">`, []string{agent.NoticeBlocked}},
+		{"one sec\n\n{\"wish\": \"me on a rooftop\"}", []string{"one sec"}},
+		{"hold on, this takes a moment", []string{"hold on, this takes a moment"}},
+	} {
+		reply := (&agent.Engine{System: "s", Generator: &plainGenerator{text: tc.text}, Toolkit: &pictureKit{}}).Reply(context.Background(),
+			agent.Request{Text: "hey you", Author: "ann"})
+		if !slices.Equal(reply.Messages, tc.want) {
+			t.Errorf("%q reached the channel as %q", tc.text, reply.Messages)
+		}
+	}
+	for _, text := range []string{`take_a_picture{"say":"climbing up for you, oppa"}`, "<take_a_picture>{\"wish\":\"x\"}</take_a_picture>", `{"wish":"x"}`, `{"say":"x"}`, `call say: {"wish": 1}`} {
+		if !agent.LooksLikeToolCall(text) {
+			t.Errorf("%q was not taken for a tool call", text)
+		}
+	}
+	for _, text := range []string{"hold on, this takes a moment", "i <3 you", "one sec"} {
+		if agent.LooksLikeToolCall(text) {
+			t.Errorf("%q was taken for a tool call", text)
+		}
+	}
+}
+
+// toolNames lists the tools a provider request offered.
+func toolNames(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	var names []string
+	offered, isList := body["tools"].([]any)
+	if !isList {
+		t.Fatalf("the request offers no tools: %v", body["tools"])
+	}
+	for _, tool := range offered {
+		fn, isFunction := tool.(map[string]any)["function"].(map[string]any)
+		if !isFunction {
+			continue
+		}
+		if name, hasName := fn["name"].(string); hasName {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // plainGenerator returns fixed text and offers no tools.

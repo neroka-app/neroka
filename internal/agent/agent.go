@@ -162,6 +162,15 @@ func wishOf(text string) string {
 	return text
 }
 
+// toolText marks a text that is a tool call rendered as text rather than
+// something she would say: a name and its JSON object, one of our tool
+// names, the keys of a call, a tag in angle brackets.
+var toolText = regexp.MustCompile(`(?s)\b[A-Za-z_]\w*\s*[:(]?\s*\{\s*"|take_a_picture|look_at_image|restyle_image|"wish"\s*:|"say"\s*:|</?[A-Za-z_][\w-]*>`)
+
+// LooksLikeToolCall reports whether a text is a tool call rendered as text.
+// Such a text never reaches a channel.
+func LooksLikeToolCall(text string) bool { return toolText.MatchString(text) }
+
 // notHerLine marks an answer that is a malformed tool call rather than a line
 // of hers: a tool name, a bracket at its start, a field of the call.
 var notHerLine = regexp.MustCompile(`(?i)take_a_picture|look_at_image|restyle_image|^\s*[<{]|\[say\b|\bwish\b|"say"`)
@@ -346,6 +355,13 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		return Reply{Outcome: OutcomeTool, Stats: done.stats}
 	}
 	messages := Format(done.text)
+	if kept := slices.DeleteFunc(messages, LooksLikeToolCall); len(kept) != len(messages) {
+		// a bug: the model's tool call came out as text. It is never sent.
+		messages = kept
+		if e.Log != nil {
+			e.Log.Error("tool call rendered as text was withheld", "channel_id", msg.ChannelID.String(), "message_id", msg.MessageID.String(), "text", done.text)
+		}
+	}
 	if len(messages) == 0 {
 		const reason = "provider returned an empty answer"
 		e.log(msg, OutcomeBlocked, reason)
@@ -482,7 +498,8 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	stats.WindowMessages, stats.WindowChars = w.Messages, w.Chars
 	c.Messages = append(w.Prompt(), fantasy.NewUserMessage(msg.Input()))
 	c.System += "\n\n" + ToolNote(w.Oldest)
-	c.Tools = []fantasy.AgentTool{window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log)}
+	// the channel tool joins the image tools; it never replaces them
+	c.Tools = append(c.Tools, window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log))
 	return c, nil
 }
 

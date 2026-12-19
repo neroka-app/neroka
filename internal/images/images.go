@@ -180,7 +180,7 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 				if res.OK {
 					t.remember(ch, in.Wish, res.Path)
 				}
-				t.deliver(ctx, ch, TakeName, res.Result, res.Path, res.CostUSD, started)
+				t.deliver(ctx, ch, TakeName, res.Result, res.Images, res.Path, res.CostUSD, started)
 				state.Posted = true
 				return over(), nil
 			}),
@@ -215,7 +215,7 @@ func (t *Toolkit) Tools(_ context.Context, msg agent.Request) ([]fantasy.AgentTo
 				if res.OK {
 					t.rememberMine(ch, res.Path)
 				}
-				t.deliver(ctx, ch, RestyleName, res.Result, res.Path, res.CostUSD, started)
+				t.deliver(ctx, ch, RestyleName, res.Result, res.Images, res.Path, res.CostUSD, started)
 				state.Posted = true
 				return over(), nil
 			}),
@@ -242,8 +242,9 @@ func (t *Toolkit) ack(ctx context.Context, ch snowflake.ID, say string, lines []
 	if b := agent.BudgetOf(ctx); b != nil {
 		b.Put(agent.ImageWork)
 	}
+	// her line when she gave one that is a line; else one of the fixed lines
 	line := herLine(say)
-	if line == "" {
+	if line == "" || agent.LooksLikeToolCall(line) {
 		line = lines[rand.IntN(len(lines))]
 	}
 	if err := t.poster.Say(ctx, ch, line); err != nil {
@@ -253,8 +254,13 @@ func (t *Toolkit) ack(ctx context.Context, ch snowflake.ID, say string, lines []
 
 // deliver posts the result of a picture tool: the checked picture with a
 // caption, or one plain line with the reason. The acknowledgement has gone
-// out already; this never comes first.
-func (t *Toolkit) deliver(ctx context.Context, ch snowflake.ID, name string, res tools.Result, path string, cost float64, started time.Time) {
+// out already; this never comes first. attempts are the provider calls the
+// picture took, for the log.
+func (t *Toolkit) deliver(ctx context.Context, ch snowflake.ID, name string, res tools.Result, attempts []tools.Attempt, path string, cost float64, started time.Time) {
+	ids := make([]string, 0, len(attempts))
+	for _, a := range attempts {
+		ids = append(ids, a.RequestID)
+	}
 	if res.OK {
 		data, err := os.ReadFile(path)
 		if err == nil {
@@ -267,7 +273,7 @@ func (t *Toolkit) deliver(ctx context.Context, ch snowflake.ID, name string, res
 		t.log.Warn("reason not sent", "channel_id", ch.String(), "err", err.Error())
 	}
 	t.log.Info("image tool", "tool", name, "channel_id", ch.String(), "ok", res.OK, "reason_code", res.ReasonCode,
-		"cost_usd", cost, "latency_ms", time.Since(started).Milliseconds())
+		"cost_usd", cost, "request_ids", strings.Join(ids, " "), "latency_ms", time.Since(started).Milliseconds())
 }
 
 // post sends one line as the whole result of a call.
