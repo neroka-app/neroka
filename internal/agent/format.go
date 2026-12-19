@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -123,15 +124,22 @@ const (
 	minShareLength = 40
 )
 
-// Broken reports whether a message is a decoding breakdown and returns the
-// text before the run, for the case where a second attempt breaks too: a
-// two-character pattern repeated more than maxRun times in a row, or, in a
-// message longer than minShareLength, one symbol or emoji making up more
-// than a tenth of it.
+// ungrammatical pairs a splice of two answers leaves behind: a gerund
+// straight after "going" or "gonna" occurs in no English sentence.
+var splicedPair = regexp.MustCompile(`\b(?:going|gonna) (?:making|doing|being|having|coming|getting|taking|saying|thinking|telling|asking|looking|feeling|trying|meaning|going)\b`)
+
+// Broken reports whether a message is garbled and why: a two-character
+// pattern repeated more than maxRun times in a row, one symbol or emoji
+// making up more than a tenth of a message longer than minShareLength, or a
+// word pair that marks spliced answers (a burst answered in one breath).
+// A broken message is never sent.
 func Broken(text string) (string, bool) {
 	runes := []rune(text)
 	if cut := twoCharRunAt(runes); cut >= 0 {
-		return strings.TrimRight(string(runes[:cut]), " \n"), true
+		return fmt.Sprintf("a two-character pattern repeats more than %d times from character %d", maxRun, cut), true
+	}
+	if pair := splicedPair.FindString(strings.ToLower(text)); pair != "" {
+		return `the word pair "` + pair + `" marks spliced answers`, true
 	}
 	if len(runes) <= minShareLength {
 		return "", false
@@ -146,12 +154,7 @@ func Broken(text string) (string, bool) {
 		if n*10 <= len(runes) || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
 			continue
 		}
-		for i := range runes {
-			if i+4 <= len(runes) && runes[i] == r && runes[i+1] == r && runes[i+2] == r && runes[i+3] == r {
-				return strings.TrimRight(string(runes[:i]), " \n"), true
-			}
-		}
-		return strings.TrimSpace(text), true
+		return fmt.Sprintf("the symbol %q makes up %d%% of the message", r, n*100/len(runes)), true
 	}
 	return "", false
 }

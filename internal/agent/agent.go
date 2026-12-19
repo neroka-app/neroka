@@ -392,7 +392,7 @@ func (e *Engine) Reply(ctx context.Context, msg Request) Reply {
 		outcome = done.outcome // a description the model wrote from what the tool saw
 	}
 	e.log(msg, outcome, "")
-	return Reply{Messages: messages, Outcome: outcome, Stats: done.stats}
+	return Reply{Messages: messages, Outcome: outcome, Reason: done.detail, Stats: done.stats}
 }
 
 // complete calls the model and enforces the English rule: Hangul triggers
@@ -404,6 +404,7 @@ type done struct {
 	stats   Stats
 	posted  bool   // a tool's result was posted by the harness
 	outcome string // what the tool delivered; see TurnState.Outcome
+	detail  string // set when a fixed line replaced a garbled answer
 }
 
 func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
@@ -414,11 +415,11 @@ func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
 		e.log(msg, "window_failed", err.Error())
 		c = e.base(ctx, msg)
 	}
-	text, err := e.answer(ctx, c, msg, &out.stats)
+	spoken, err := e.answer(ctx, c, msg, &out.stats)
 	if c.State != nil {
 		out.posted, out.outcome = c.State.Posted, c.State.Outcome
 	}
-	out.text = text
+	out.text, out.detail = spoken.text, spoken.detail
 	if err != nil || c.State == nil || out.posted {
 		return out, err
 	}
@@ -446,35 +447,64 @@ func (e *Engine) complete(ctx context.Context, msg Request) (done, error) {
 	return out, nil
 }
 
-// answer is the final text of the model calls of a turn, after the English
-// rule and the guard against degenerate output.
-func (e *Engine) answer(ctx context.Context, c Completion, msg Request, stats *Stats) (string, error) {
+// FallbackLines go out when both attempts at an answer were garbled: one
+// fixed short line in her voice, chosen by the message so a burst does not
+// repeat itself.
+var FallbackLines = []string{
+	"sorry oppa, the words came out wrong on my end. say it once more?",
+	"hold on, my head just skipped. what did you say?",
+	"that came out garbled, ignore it. tell me again?",
+	"i tripped over my own words there. one more time?",
+}
+
+// FallbackLine picks the fallback line of a message.
+func FallbackLine(messageID snowflake.ID) string {
+	return FallbackLines[uint64(messageID)%uint64(len(FallbackLines))]
+}
+
+// said is the final text of the model calls of a turn. detail is non-empty
+// when a fixed fallback line replaced a garbled answer; it names both
+// attempts.
+type said struct {
+	text   string
+	detail string
+}
+
+// answer is what the model said, after the English rule and the guard
+// against garbled output.
+func (e *Engine) answer(ctx context.Context, c Completion, msg Request, stats *Stats) (said, error) {
 	answer, err := e.run(ctx, c, msg.Input(), stats)
 	if err != nil {
-		return "", err
+		return said{}, err
 	}
 	if HasHangul(answer.Text) {
 		c.System += "\n\n" + HangulReminder
 		if answer, err = e.run(ctx, c, msg.Input(), stats); err != nil {
-			return "", err
+			return said{}, err
 		}
 		if HasHangul(answer.Text) {
 			e.log(msg, "hangul_persisted", "answer still contains Hangul after one regeneration; sending it anyway")
 		}
 	}
-	if _, broken := Broken(answer.Text); broken {
-		// a decoding breakdown: one regeneration, then only the text before
-		// the run
-		e.log(msg, "broken_answer", "degenerate output; regenerating once")
-		if answer, err = e.run(ctx, c, msg.Input(), stats); err != nil {
-			return "", err
-		}
-		if before, still := Broken(answer.Text); still {
-			e.log(msg, "broken_answer", "still degenerate after one regeneration; sending the text before the run")
-			answer.Text = before
-		}
+	reason, broken := Broken(answer.Text)
+	if !broken || LooksLikeToolCall(answer.Text) {
+		// a tool call written as text is not prose: the harness runs it
+		return said{text: answer.Text}, nil
 	}
-	return answer.Text, nil
+	// garbled: one regeneration; a second garbled answer never reaches the
+	// channel, a fixed line goes out instead
+	first := fmt.Sprintf("attempt 1: %s (%d characters)", reason, len([]rune(answer.Text)))
+	e.log(msg, "broken_answer", "garbled answer, regenerating once; "+first)
+	if answer, err = e.run(ctx, c, msg.Input(), stats); err != nil {
+		return said{}, err
+	}
+	reason, broken = Broken(answer.Text)
+	if !broken || LooksLikeToolCall(answer.Text) {
+		return said{text: answer.Text}, nil
+	}
+	detail := "both attempts garbled, a fixed line was sent; " + first + fmt.Sprintf("; attempt 2: %s (%d characters)", reason, len([]rune(answer.Text)))
+	e.log(msg, "broken_answer", detail)
+	return said{text: FallbackLine(msg.MessageID), detail: detail}, nil
 }
 
 // run makes one provider call, through the context generator when the
@@ -510,9 +540,13 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	if err != nil {
 		return c, fmt.Errorf("read channel: %w", err)
 	}
-	before := latest[:0]
+	// the window is the channel up to the trigger, and her own messages
+	// after it: in a burst her replies to the earlier messages are posted
+	// after the later ones arrive, and without them the model sees those
+	// messages unanswered and answers them all in one breath
+	before := make([]window.Message, 0, len(latest))
 	for _, m := range latest {
-		if m.ID < msg.MessageID { // the trigger message itself is not part of the window
+		if m.ID < msg.MessageID || m.Self {
 			before = append(before, m)
 		}
 	}

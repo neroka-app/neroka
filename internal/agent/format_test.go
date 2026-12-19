@@ -68,15 +68,28 @@ func TestFormatSplitsLongReplyWithinThreeMessagesWhenPossible(t *testing.T) {
 
 func TestBroken(t *testing.T) {
 	long := "i hear you, oppa. that sounds like a heavy day and i am here " + strings.Repeat("🖤]", 150) + " i'm not going to invent a memory for us just to make tonight easier"
-	if before, broken := agent.Broken(long); !broken || before != "i hear you, oppa. that sounds like a heavy day and i am here" {
-		t.Errorf("two-character run: %v %q", broken, before)
+	if reason, broken := agent.Broken(long); !broken || !strings.Contains(reason, "two-character pattern") {
+		t.Errorf("two-character run: %v %q", broken, reason)
 	}
-	if before, broken := agent.Broken("sure " + strings.Repeat("a", 60)); !broken || before != "sure" {
-		t.Errorf("one character run: %v %q", broken, before)
+	if reason, broken := agent.Broken("sure " + strings.Repeat("a", 60)); !broken || !strings.Contains(reason, "two-character") {
+		t.Errorf("one character run: %v %q", broken, reason)
 	}
-	for _, fine := range []string{"hey you ♥", "nope, not today oppa", strings.Repeat("word ", 80), "🖤"} {
-		if _, broken := agent.Broken(fine); broken {
-			t.Errorf("%q is not broken", fine)
+	if reason, broken := agent.Broken("i am here for you tonight and always, oppa, really " + strings.Repeat("♥", 12) + " and there for whatever you need"); !broken || !strings.Contains(reason, "symbol") {
+		t.Errorf("symbol share: %v %q", broken, reason)
+	}
+	for _, fine := range []string{"hey you ♥", "nope, not today oppa", strings.Repeat("word ", 80), "🖤", "still here, oppa 🖤", "i'm not going anywhere, so either talk to me or let me tuck you in"} {
+		if reason, broken := agent.Broken(fine); broken {
+			t.Errorf("%q is not broken: %q", fine, reason)
 		}
+	}
+}
+
+// The garbled reply of a burst on the server: answers to several messages
+// spliced into one line.
+func TestBrokenRecognisesTheGarbledBurstReply(t *testing.T) {
+	const garbled = "still here, oppa flirt, i'm not going making anywhere"
+	reason, broken := agent.Broken(garbled)
+	if !broken || !strings.Contains(reason, "going making") {
+		t.Errorf("the garbled burst reply is not recognised: %v %q", broken, reason)
 	}
 }
