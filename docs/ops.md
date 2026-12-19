@@ -5,16 +5,18 @@
 - Repository: `infra/` is the OpenTofu root module (server, DNS record) and holds `compose/`,
   the Docker Compose stack with the template of its environment file. `infra/README.md`
   explains the module; this page is the short guide for day-to-day work.
-- Server: `bot.neroka.bot`, one UpCloud Starter server on Debian 13. `/opt/neroka` (mode
-  0750, root) is the stack's directory and `/opt/neroka/data` the application's data.
+- Server: `neroka.bot`, one UpCloud Starter server in New York (`us-nyc1`) on Debian 13.
+  `/opt/neroka` (mode 0750, root) is the stack's directory and `/opt/neroka/data` the
+  application's data.
 
 ## Reaching the server
 
 ```sh
-cd infra && tofu output ssh_command   # ssh root@<IPv4>, key ~/.ssh/id_ed25519
+cd infra && tofu output ssh_command   # ssh root@neroka.bot, key ~/.ssh/id_ed25519
 ```
 
 Password login is disabled; only the public key in `infra/variables.tf` is authorised.
+`ssh root@neroka.bot` works once the address is in `known_hosts`.
 
 ## Scaling
 
@@ -56,13 +58,15 @@ rollback: its documentation describes none. Roll back by hand:
 
 - `infra/compose/.env` on this machine, from the values in `~/.env`, with the names the
   application expects (git-ignored).
-- The Docker provider (`kreuzwerker/docker`) in the root module: the stack (application and
-  Watchtower) is deployed by a `docker_compose` resource over SSH. There is no SSH deploy
-  step in GitHub Actions; the deploy workflow only builds and pushes the image.
-- Discord channels `ops` and `smoke`, and a webhook in `smoke` (repository secret
-  `SMOKE_WEBHOOK_URL`; the channel ids as repository variables `OPS_CHANNEL_ID` and
-  `SMOKE_CHANNEL_ID`). At every start the service posts `neroka <version> (<commit>) online`
-  into `ops`.
-- `.github/workflows/smoke.yml`: every hour and on demand it posts a message through the
-  webhook and waits up to 90 seconds for the bot's answer.
+- The Docker provider (`kreuzwerker/docker`) in the root module with
+  `host = "ssh://root@neroka.bot:22"`: the stack (application and Watchtower) is deployed by
+  a `docker_compose` resource over SSH. There is no SSH deploy step in GitHub Actions; the
+  deploy workflow only builds and pushes the image.
+- The Discord channel `ops`, created once with the bot token; its id goes into
+  `infra/compose/.env` as `NEROKA_OPS_CHANNEL`. At every start the service posts
+  `neroka <version> (<commit>) online` into `ops`.
+- `.github/workflows/smoke.yml`: every hour and on demand. With the repository secret
+  `DISCORD_BOT_TOKEN` it finds or creates the channel `smoke`, creates a webhook, posts a
+  unique message through it, polls the channel until the bot has answered (90 seconds) and
+  deletes the webhook again.
 - Branch protection and auto-merge only once the service responds reliably.

@@ -34,7 +34,7 @@ variable "public_ssh_key" {
 }
 
 variable "domain" {
-  description = "Cloudflare zone that holds the server's DNS record (bot.<domain>)."
+  description = "Cloudflare zone whose apex (neroka.bot) points at the server."
   type        = string
   default     = "neroka.bot"
 }

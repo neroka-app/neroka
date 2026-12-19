@@ -10,5 +10,5 @@ output "hostname" {
 
 output "ssh_command" {
   description = "Logs in to the server as root with the private key matching public_ssh_key."
-  value       = "ssh root@${upcloud_server.neroka.network_interface[0].ip_address}"
+  value       = "ssh root@${var.domain}"
 }

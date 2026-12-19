@@ -2,17 +2,17 @@
 
 Everything the service runs on, as code: one UpCloud Starter server (Debian 13 with Docker
 Engine, the Compose plugin and unattended-upgrades, prepared for the Compose stack in
-`compose/`) and one Cloudflare DNS record, `bot.<domain>`, pointing at it.
+`compose/`) and one Cloudflare DNS record, the apex `neroka.bot`, pointing at it.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `versions.tf` | OpenTofu and the pinned providers (`UpCloudLtd/upcloud`, `cloudflare/cloudflare`) |
-| `variables.tf` | Zone, plan, hostname, template, public SSH key, DNS zone |
+| `variables.tf` | Zone, plan, hostname, template, public SSH key, DNS zone (`neroka.bot`) |
 | `main.tf` | The server: one public IPv4, the smallest system storage the template allows, root login by SSH key only |
 | `cloudinit.yaml` | User data applied on the first boot |
-| `cloudflare.tf` | A record `bot.<domain>`, DNS only |
+| `cloudflare.tf` | A record at the zone apex, `neroka.bot`, DNS only |
 | `outputs.tf` | `public_ipv4`, `hostname`, `ssh_command` |
 | `compose/` | The Compose stack and the template of its environment file |
 | `../docs/ops.md` | Day-to-day operations |
