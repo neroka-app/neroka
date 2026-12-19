@@ -670,7 +670,7 @@ func warnLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("log line: %q", line)
 		}
-		if entry["level"] == "WARN" && entry["msg"] == "turn_detail" {
+		if entry["level"] == "WARN" && entry["msg"] == "turn_detail" && entry["outcome"] == "broken_answer" {
 			warns = append(warns, entry)
 		}
 	}
@@ -697,7 +697,8 @@ func TestEngineGarbledTwiceSendsAFixedLine(t *testing.T) {
 		t.Fatalf("want two WARN lines for the two attempts, got %d: %s", len(warns), buf.String())
 	}
 	for i, want := range []string{"attempt 1", "attempt 2"} {
-		if reason, _ := warns[i]["reason"].(string); !strings.Contains(reason, want) {
+		reason, ok := warns[i]["reason"].(string)
+		if !ok || !strings.Contains(reason, want) {
 			t.Errorf("WARN line %d lacks %q: %v", i, want, warns[i])
 		}
 	}
@@ -738,24 +739,29 @@ func TestWindowKeepsHerRepliesPostedAfterTheTrigger(t *testing.T) {
 	gen := &recordingGenerator{}
 	e := quietEngine(gen)
 	e.Store = &fakeChannel{msgs: []window.Message{
-		{ID: 100, AuthorID: 9, Author: "ann", Content: "nero?"},
-		{ID: 101, AuthorID: 9, Author: "ann", Content: "flirt with me"},
-		{ID: 102, AuthorID: 1, Author: "neroka", Content: "still here, oppa", Self: true},
-		{ID: 103, AuthorID: 1, Author: "neroka", Content: "come here then", Self: true},
+		{ID: 98, AuthorID: 9, Author: "ann", Content: "nero?"},
+		{ID: 99, AuthorID: 9, Author: "ann", Content: "flirt with me"},
+		{ID: 101, AuthorID: 1, Author: "neroka", Content: "still here, oppa", Self: true},
+		{ID: 102, AuthorID: 1, Author: "neroka", Content: "come here then", Self: true},
 	}}
 	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
 	trigger := msg("you still there")
-	trigger.MessageID = 99 // posted before her replies, after the two messages
+	trigger.MessageID = 100 // posted before her replies to the two messages above
 	e.Reply(context.Background(), trigger)
 	if len(gen.completions) != 1 {
 		t.Fatalf("calls %d", len(gen.completions))
 	}
 	msgs := gen.completions[0].Messages
-	if len(msgs) != 5 || roles(msgs) != "user assistant assistant user " {
+	// her two replies to the earlier messages form one turn between them and
+	// the trigger
+	if len(msgs) != 3 || roles(msgs) != "user assistant user " {
 		t.Fatalf("prompt: %d messages, roles %q", len(msgs), roles(msgs))
 	}
-	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[3].Content[0]); text.Text != trigger.Input() {
-		t.Errorf("the trigger must be the last message: %q", text.Text)
+	if hers, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); hers.Text != "still here, oppa\n\ncome here then" {
+		t.Errorf("her replies posted after the trigger are missing from the window: %q", hers.Text)
+	}
+	if last, _ := fantasy.AsContentType[fantasy.TextPart](msgs[2].Content[0]); last.Text != trigger.Input() {
+		t.Errorf("the trigger must be the last message: %q", last.Text)
 	}
 }
 
@@ -765,15 +771,15 @@ func TestWindowLeavesOutLaterMessagesOfHis(t *testing.T) {
 	gen := &recordingGenerator{}
 	e := quietEngine(gen)
 	e.Store = &fakeChannel{msgs: []window.Message{
-		{ID: 100, AuthorID: 9, Author: "ann", Content: "hey"},
+		{ID: 98, AuthorID: 9, Author: "ann", Content: "hey"},
 		{ID: 101, AuthorID: 9, Author: "ann", Content: "later message"},
 	}}
 	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
 	trigger := msg("the trigger")
-	trigger.MessageID = 100
+	trigger.MessageID = 99
 	e.Reply(context.Background(), trigger)
 	if len(gen.completions[0].Messages) != 2 {
-		t.Errorf("prompt has %d messages, want the trigger only", len(gen.completions[0].Messages))
+		t.Errorf("prompt has %d messages, want his earlier message and the trigger", len(gen.completions[0].Messages))
 	}
 }
 
