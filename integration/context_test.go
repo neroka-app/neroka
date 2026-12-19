@@ -166,18 +166,20 @@ func askAndCheckTool(ctx context.Context, t *testing.T, c *client, mark, text st
 }
 
 // toolCallsFor reads tool_calls of the turn for a message id from the
-// service log; without a log file the check is skipped with a notice.
+// service log: a file (NEROKA_INTEGRATION_LOG_FILE) or a command that
+// prints the log (NEROKA_INTEGRATION_LOG_CMD, for example "docker logs
+// neroka"). Without either the check is skipped with a notice.
 func toolCallsFor(t *testing.T, probeID string) int {
 	t.Helper()
-	path := os.Getenv("NEROKA_INTEGRATION_LOG_FILE")
-	if path == "" {
-		t.Log("NEROKA_INTEGRATION_LOG_FILE is not set: tool use is not asserted")
+	path, cmd := os.Getenv("NEROKA_INTEGRATION_LOG_FILE"), os.Getenv("NEROKA_INTEGRATION_LOG_CMD")
+	if path == "" && cmd == "" {
+		t.Log("NEROKA_INTEGRATION_LOG_FILE or NEROKA_INTEGRATION_LOG_CMD is not set: tool use is not asserted")
 		return 0
 	}
 	key := `"message_id":"` + probeID + `"`
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		data, err := os.ReadFile(path)
+		data, err := readLog(path, cmd)
 		if err == nil {
 			for line := range strings.SplitSeq(string(data), "\n") {
 				if !strings.Contains(line, key) || !strings.Contains(line, `"msg":"turn"`) {
@@ -192,7 +194,7 @@ func toolCallsFor(t *testing.T, probeID string) int {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no turn log line for message %s in %s", probeID, path)
+			t.Fatalf("no turn log line for message %s in the service log (%v)", probeID, err)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -204,6 +206,16 @@ func commitOrLocal() string {
 		return "local"
 	}
 	return name
+}
+
+// readLog returns the service log from a file or a command.
+func readLog(path, cmd string) ([]byte, error) {
+	if path != "" {
+		return os.ReadFile(path)
+	}
+	parts := strings.Fields(cmd)
+	out, err := exec.Command(parts[0], parts[1:]...).Output()
+	return out, err
 }
 
 // windowSize is the instance's NEROKA_CONTEXT_MESSAGES.
