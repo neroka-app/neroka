@@ -129,7 +129,7 @@ jobs:
       image: ${{ needs.build.outputs.image }}
       # one real picture per pipeline run, on pushes to main only; a pull
       # request runs the dry path up to the provider call
-      picture: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      picture: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.ten) }}
       ten: ${{ github.event_name == 'workflow_dispatch' && inputs.ten }}
     secrets:
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
