@@ -113,7 +113,7 @@ const DefaultWindowTimeout = 4 * time.Second
 
 // ToolNote is appended to the system prompt when the channel tool exists.
 // It is static: nothing volatile goes into the system prompt.
-const ToolNote = "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). You can call read_earlier_messages to read earlier messages of this channel. Use it only when the visible conversation is not enough; never for small talk."
+const ToolNote = "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said, and every turn starts with the marker [message <id>]. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). When someone refers to something said earlier than the earliest turn you can see, call read_earlier_messages with that earliest turn's message id as before; never call it for small talk."
 
 // HangulReminder is appended to the system prompt for the one regeneration.
 const HangulReminder = "The previous answer contained Korean. Write in English only; \"oppa\" is the only Korean word you use."
@@ -228,7 +228,7 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	stats.WindowMessages, stats.WindowChars = w.Messages, w.Chars
 	c.Messages = append(w.Prompt(), fantasy.NewUserMessage(msg.Input()))
 	c.System += "\n\n" + ToolNote
-	c.Tool = window.NewTool(e.Store, msg.ChannelID, &window.ToolState{})
+	c.Tool = window.NewTool(e.Store, msg.ChannelID, &window.ToolState{}, e.Log)
 	return c, nil
 }
 

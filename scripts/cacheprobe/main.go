@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func main() {
 	base := agent.Completion{
 		System:   strings.Repeat("You are Neroka. ", 40) + "\n\n" + agent.ToolNote,
 		Messages: append(w.Prompt(), fantasy.NewUserMessage("ann wrote:\nwhat did we say about dinner")),
-		Tool:     window.NewTool(store, 1, &window.ToolState{}),
+		Tool:     window.NewTool(store, 1, &window.ToolState{}, slog.New(slog.DiscardHandler)),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

@@ -116,13 +116,20 @@ func (c *client) postWebhook(ctx context.Context, content string) (string, error
 }
 
 // replies polls the channel until the bot has answered after the probe,
-// then waits a moment for a multi-message answer to finish.
+// then waits a moment for a multi-message answer to finish. It polls every
+// three seconds: Discord allows the bot token five reads per five seconds
+// per channel, and the service's window read shares that budget.
 func (c *client) replies(ctx context.Context, probeID string) ([]message, error) {
+	return c.repliesWithin(ctx, probeID, 60*time.Second)
+}
+
+// repliesWithin is replies with a bounded wait.
+func (c *client) repliesWithin(ctx context.Context, probeID string, wait time.Duration) ([]message, error) {
 	since, idErr := strconv.ParseInt(probeID, 10, 64)
 	if idErr != nil {
 		return nil, fmt.Errorf("probe message id %q: %w", probeID, idErr)
 	}
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		found, err := c.botMessagesSince(ctx, since)
 		if err != nil {
@@ -133,9 +140,9 @@ func (c *client) replies(ctx context.Context, probeID string) ([]message, error)
 			return c.botMessagesSince(ctx, since)
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("no reply within 60 seconds")
+			return nil, fmt.Errorf("no reply within %v", wait)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(3 * time.Second)
 	}
 }
 

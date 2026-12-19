@@ -3,6 +3,7 @@ package window_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -46,7 +47,7 @@ func renderText(w window.Window) string {
 		if t.Self {
 			b.WriteString("[neroka] ")
 		}
-		b.WriteString(strings.ReplaceAll(t.Text, "\n", " / "))
+		b.WriteString(strings.ReplaceAll(strings.ReplaceAll(t.Text, "\n", " / "), "\n", " / "))
 		b.WriteString(" | ")
 	}
 	return b.String()
@@ -62,7 +63,7 @@ func TestBuildMergesTurnsAndLeavesOtherBotsOut(t *testing.T) {
 		{ID: 15, AuthorID: benID, Author: "ben", Content: "", Attachments: []string{"[attachment: cat.png]"}},
 	}
 	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(9, msgs)
-	want := "ann wrote: / hey / you there | [neroka] hi ann /  / ♥ | ben wrote: / [attachment: cat.png] | "
+	want := "ann wrote [message 10]: / hey / you there | [neroka] [message 13] hi ann /  / [message 14] ♥ | ben wrote [message 15]: / [attachment: cat.png] | "
 	if got := renderText(w); got != want {
 		t.Errorf("turns:\n got %q\nwant %q", got, want)
 	}
@@ -133,7 +134,7 @@ func TestBuildDropsOldestTurnsOverTheCharacterCap(t *testing.T) {
 	b := window.New(window.Config{Messages: 40, MaxChars: 60})
 	long := strings.Repeat("x", 50)
 	w := b.Build(1, []window.Message{msg(1, annID, "ann", long), msg(2, benID, "ben", long), msg(3, selfID, "neroka", "ok")})
-	if w.Chars > 60 || len(w.Turns) != 1 || w.Turns[0].Text != "ok" || w.Oldest != 3 {
+	if w.Chars > 60 || len(w.Turns) != 1 || w.Turns[0].Text != "[message 3] ok" || w.Oldest != 3 {
 		t.Errorf("cap: %d chars, %d turns, oldest %d", w.Chars, len(w.Turns), w.Oldest)
 	}
 	if w = window.New(window.Config{Messages: 0, MaxChars: 60}).Build(1, history(3)); w.Messages != 0 || len(w.Turns) != 0 {
@@ -198,7 +199,7 @@ func call(t *testing.T, tool fantasy.AgentTool, in window.ReadInput) string {
 func TestToolReadsEarlierMessagesOfTheChannelOnly(t *testing.T) {
 	store := &fakeStore{msgs: history(10)}
 	state := &window.ToolState{}
-	tool := window.NewTool(store, 42, state)
+	tool := window.NewTool(store, 42, state, slog.New(slog.DiscardHandler))
 	out := call(t, tool, window.ReadInput{Before: "105", Limit: 3})
 	if !strings.Contains(out, "ann wrote") || state.Calls != 1 {
 		t.Errorf("tool output %q calls %d", out, state.Calls)
@@ -211,7 +212,7 @@ func TestToolReadsEarlierMessagesOfTheChannelOnly(t *testing.T) {
 func TestToolLimits(t *testing.T) {
 	store := &fakeStore{msgs: history(100)}
 	state := &window.ToolState{}
-	tool := window.NewTool(store, 42, state)
+	tool := window.NewTool(store, 42, state, slog.New(slog.DiscardHandler))
 	if bad := call(t, tool, window.ReadInput{Before: "not-an-id"}); !strings.Contains(bad, "must be the id") {
 		t.Errorf("bad id: %q", bad)
 	}
@@ -221,7 +222,7 @@ func TestToolLimits(t *testing.T) {
 	if state.Calls != window.ToolMaxCalls || !strings.Contains(third, "all you can look up") {
 		t.Errorf("calls %d, third answer %q", state.Calls, third)
 	}
-	if call(t, window.NewTool(&fakeStore{msgs: history(3)}, 1, &window.ToolState{}), window.ReadInput{Before: "100"}) != "nothing earlier than that" {
+	if call(t, window.NewTool(&fakeStore{msgs: history(3)}, 1, &window.ToolState{}, slog.New(slog.DiscardHandler)), window.ReadInput{Before: "100"}) != "nothing earlier than that" {
 		t.Error("want nothing earlier")
 	}
 	// the character cap of a turn ends the output
@@ -230,11 +231,11 @@ func TestToolLimits(t *testing.T) {
 		long = append(long, msg(snowflake.ID(1000+i), annID, "ann", strings.Repeat("y", 400)))
 	}
 	st := &window.ToolState{}
-	out := call(t, window.NewTool(&fakeStore{msgs: long}, 1, st), window.ReadInput{Before: "99999", Limit: 50})
+	out := call(t, window.NewTool(&fakeStore{msgs: long}, 1, st, slog.New(slog.DiscardHandler)), window.ReadInput{Before: "99999", Limit: 50})
 	if st.Chars > window.ToolMaxResultChars || len(out) > window.ToolMaxResultChars {
 		t.Errorf("chars %d, output %d", st.Chars, len(out))
 	}
-	res, runErr := window.NewTool(&fakeStore{fail: true}, 1, &window.ToolState{}).Run(context.Background(), fantasy.ToolCall{Input: `{"before":"5"}`})
+	res, runErr := window.NewTool(&fakeStore{fail: true}, 1, &window.ToolState{}, slog.New(slog.DiscardHandler)).Run(context.Background(), fantasy.ToolCall{Input: `{"before":"5"}`})
 	if runErr != nil && !res.IsError {
 		t.Fatal(runErr)
 	}
@@ -255,7 +256,7 @@ func TestHerOwnBotFlaggedMessagesStayInTheWindow(t *testing.T) {
 		msg(12, annID, "ann", "good"),
 	}
 	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(1, msgs)
-	if got := renderText(w); got != "ann wrote: / hey | [neroka] hi you | ann wrote: / good | " {
+	if got := renderText(w); got != "ann wrote [message 10]: / hey | [neroka] [message 11] hi you | ann wrote [message 12]: / good | " {
 		t.Errorf("turns: %q", got)
 	}
 }

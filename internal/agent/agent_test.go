@@ -409,7 +409,7 @@ func TestEngineWindowPrompt(t *testing.T) {
 	}
 	first, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[0].Content[0])
 	last, _ := fantasy.AsContentType[fantasy.TextPart](c.Messages[1].Content[0])
-	if first.Text != "ann wrote:\nearlier" || last.Text != msg("the trigger").Input() {
+	if first.Text != "ann wrote [message 1]:\nearlier" || last.Text != msg("the trigger").Input() {
 		t.Errorf("window %q, trigger %q", first.Text, last.Text)
 	}
 	if c.Tool == nil {
@@ -532,7 +532,7 @@ func TestEngineWindowHasHerOwnMessagesAsAssistantTurns(t *testing.T) {
 	if len(msgs) != 3 || msgs[1].Role != fantasy.MessageRoleAssistant {
 		t.Fatalf("prompt: %+v", msgs)
 	}
-	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); text.Text != "hi you" {
+	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); text.Text != "[message 2] hi you" {
 		t.Errorf("assistant turn: %q", text.Text)
 	}
 }

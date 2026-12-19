@@ -19,11 +19,17 @@ import (
 // ask posts one message and returns the bot's answer, lowercase, all parts joined.
 func ask(ctx context.Context, t *testing.T, c *client, mark, text string) string {
 	t.Helper()
+	return askWithin(ctx, t, c, mark, text, 60*time.Second)
+}
+
+// askWithin is ask with a bounded wait for the answer.
+func askWithin(ctx context.Context, t *testing.T, c *client, mark, text string, wait time.Duration) string {
+	t.Helper()
 	probeID, err := c.postWebhook(ctx, text+" "+mark)
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}
-	replies, err := c.replies(ctx, probeID)
+	replies, err := c.repliesWithin(ctx, probeID, wait)
 	if err != nil {
 		t.Fatalf("%s (message %s): %v", mark, probeID, err)
 	}
@@ -91,36 +97,113 @@ func TestContextAfterRestart(t *testing.T) {
 	})
 }
 
-// (c) something further back than the window: the channel tool is used.
+// (c) something further back than the window: the channel tool is used. The
+// code word sits a known distance beyond the window (one filler exchange per
+// message, each answered before the next is posted) and within one tool
+// call's reach.
 func TestContextLookupBeyondTheWindow(t *testing.T) {
 	requireEnv(t)
 	c := newClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	mark := "nrk-" + commitOrLocal() + "-lookup"
-	if ask(ctx, t, c, mark+"-fact", "the code word is pinecone, keep it in mind") == "" {
-		t.Fatal("no answer to the code word message")
-	}
-	// more messages than the window holds, so the code word is out of sight;
-	// each filler is answered before the next one is posted (turns of a
-	// channel run one at a time)
+	ask(ctx, t, c, mark+"-fact", "the code word is pinecone, keep it in mind")
 	for i := range windowSize() + 4 {
 		ask(ctx, t, c, fmt.Sprintf("%s-f%d", mark, i), fmt.Sprintf("filler %d, just say ok", i))
 	}
-	answer := ask(ctx, t, c, mark+"-ask", "what was the code word i gave you? just the word")
+	probeID, err := c.postWebhook(ctx, "what was the code word i gave you earlier in this channel? just the word "+mark+"-ask")
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	replies, err := c.repliesWithin(ctx, probeID, 120*time.Second)
+	if err != nil {
+		t.Fatalf("%s-ask (message %s): %v", mark, probeID, err)
+	}
+	parts := make([]string, 0, len(replies))
+	for _, m := range replies {
+		assertChannelSafe(t, m.Content)
+		parts = append(parts, m.Content)
+		t.Logf("probe=%s-ask message_id=%s reply_message_id=%s content=%q", mark, probeID, m.ID, m.Content)
+	}
+	answer := strings.ToLower(strings.Join(parts, "\n"))
 	if !strings.Contains(answer, "pinecone") {
 		t.Errorf("the answer does not contain the code word from beyond the window: %q", answer)
 	}
+	if calls := toolCallsFor(t, probeID); calls < 1 {
+		t.Errorf("the channel tool was not used for a lookup beyond the window (tool_calls %d)", calls)
+	}
 }
 
-// (d) small talk; the per-turn log line shows whether the tool was used.
+// (d) small talk: no lookup. The per-turn log line says so when the
+// service's log is available (NEROKA_INTEGRATION_LOG_FILE).
 func TestContextSmallTalk(t *testing.T) {
 	requireEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	if answer := ask(ctx, t, newClient(t), "nrk-"+commitOrLocal()+"-small", "hey you, how's your night going"); answer == "" {
-		t.Fatal("no answer")
+	mark := "nrk-" + commitOrLocal() + "-small"
+	askAndCheckTool(ctx, t, newClient(t), mark, "hey you, how's your night going", 0)
+}
+
+// askAndCheckTool asks one message and asserts the number of tool calls of
+// its turn in the service log.
+func askAndCheckTool(ctx context.Context, t *testing.T, c *client, mark, text string, wantCalls int) {
+	t.Helper()
+	probeID, err := c.postWebhook(ctx, text+" "+mark)
+	if err != nil {
+		t.Fatalf("post: %v", err)
 	}
+	replies, err := c.repliesWithin(ctx, probeID, 60*time.Second)
+	if err != nil {
+		t.Fatalf("%s (message %s): %v", mark, probeID, err)
+	}
+	for _, m := range replies {
+		assertChannelSafe(t, m.Content)
+		t.Logf("probe=%s message_id=%s reply_message_id=%s content=%q", mark, probeID, m.ID, m.Content)
+	}
+	if calls := toolCallsFor(t, probeID); calls != wantCalls {
+		t.Errorf("%s: tool_calls %d, want %d", mark, calls, wantCalls)
+	}
+}
+
+// toolCallsFor reads tool_calls of the turn for a message id from the
+// service log; without a log file the check is skipped with a notice.
+func toolCallsFor(t *testing.T, probeID string) int {
+	t.Helper()
+	path := os.Getenv("NEROKA_INTEGRATION_LOG_FILE")
+	if path == "" {
+		t.Log("NEROKA_INTEGRATION_LOG_FILE is not set: tool use is not asserted")
+		return 0
+	}
+	key := `"message_id":"` + probeID + `"`
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			for line := range strings.SplitSeq(string(data), "\n") {
+				if !strings.Contains(line, key) || !strings.Contains(line, `"msg":"turn"`) {
+					continue
+				}
+				var entry struct {
+					ToolCalls int `json:"tool_calls"`
+				}
+				if json.Unmarshal([]byte(line), &entry) == nil {
+					return entry.ToolCalls
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no turn log line for message %s in %s", probeID, path)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func commitOrLocal() string {
+	name := commit()
+	if name == "" {
+		return "local"
+	}
+	return name
 }
 
 // windowSize is the instance's NEROKA_CONTEXT_MESSAGES.
@@ -130,14 +213,6 @@ func windowSize() int {
 		return 40
 	}
 	return n
-}
-
-func commitOrLocal() string {
-	name := commit()
-	if name == "" {
-		return "local"
-	}
-	return name
 }
 
 func getHealth(url string, into any) error {
