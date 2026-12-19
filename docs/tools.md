@@ -493,8 +493,24 @@ line.
 - Identity stability of pictures: on 19 December the provider's pictures
   failed the check against her face with another hair colour in three
   pipeline runs and on the server, after one picture passed. The
-  experiment (baseline, `--extra-refs body_front`, `--state-identity`,
-  both; ten wishes each) and its outcome: to be filled in by the owner.
+  experiment of that day ran from the server in New York with
+  `nerokatools` (commit `4dc1388`), five non-explicit wishes per variant,
+  the same five for each:
+
+  | Variant | Delivered of 5 | Identity matches | Hair | Eyes | Images used | Cost | Median latency |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | baseline | 5 | 5 | 5 | 5 | 5 | $0.4303 | 169 s |
+  | `--extra-refs body_front` | 3 | 3 | 5 of 7 | 5 of 7 | 7 | $0.6206 | 189 s |
+
+  No picture was `minor_coded`; apparent ages 22 to 26. The two misses with
+  the body reference were `identity_mismatch` after two images each ("a
+  rounder face"; "eye colour cannot be compared"). In the dry run the
+  baseline prompt names neither hair nor eye colour and attaches
+  `clean_v1` only; with `body_front` the prompt mentions eyes only in
+  framing words. Decision: the defaults stay (the face reference alone).
+  `--state-identity` and both switches together were not run; the owner
+  stopped the experiment after these two variants because the answer was
+  clear.
 - Picture latency is in minutes: 2 to 13 for a wish on Seedream 5.0 Pro,
   plan, image and check together; two images at most per wish since the
   cap.
