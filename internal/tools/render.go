@@ -3,12 +3,22 @@ package tools
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/neroka-app/neroka/internal/assets"
 	"github.com/neroka-app/neroka/internal/nanogpt"
 )
+
+// explicitPrompt is what makes a picture explicit: the words the provider's
+// switch is for. A tame picture is never flagged: the provider refuses
+// flagged requests by location (seen from Germany on 19 December 2026, "You
+// have not been charged"), and a flagged tame picture would lose nothing.
+var explicitPrompt = regexp.MustCompile(`(?i)\b(nude|nudes|naked|nsfw|porn|porno|erotic|aroused|arousal|orgasm|cum|penis|vagina|genitals|fetish)\b`)
+
+// ExplicitPrompt reports whether a prompt asks for explicit content.
+func ExplicitPrompt(prompt string) bool { return explicitPrompt.MatchString(prompt) }
 
 // Rules of the gate loop.
 const (
@@ -159,7 +169,7 @@ func generate(ctx context.Context, core *Core, gate Gater, req RenderRequest, ur
 		Resolution:  size.Resolution,
 		AspectRatio: size.AspectRatio,
 		N:           1,
-		Explicit:    true,
+		Explicit:    ExplicitPrompt(req.Prompt),
 		References:  urls,
 	})
 	if err != nil {

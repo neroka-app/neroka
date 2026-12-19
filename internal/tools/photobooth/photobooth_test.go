@@ -109,7 +109,7 @@ func TestPhotoboothSendsThePlanAndTheCheck(t *testing.T) {
 	tree, _ := tooltest.Tree(t)
 	// The image call carries the face reference and the finished prompt.
 	req := r.f.ImageRequests()[0]
-	if req.Model != r.core.ImageModel || req.Resolution != "3:4" || req.AspectRatio != "" || req.N != 1 || !req.Explicit || req.Prompt != res.Prompt {
+	if req.Model != r.core.ImageModel || req.Resolution != "3:4" || req.AspectRatio != "" || req.N != 1 || req.Explicit || req.Prompt != res.Prompt {
 		t.Errorf("image request %+v", req)
 	}
 	if got := req.ReferenceURLs(); len(got) != 1 || got[0] != faceURL(t, tree) {
@@ -453,7 +453,7 @@ func TestPhotoboothOrdersTheShapeTheModelTakes(t *testing.T) {
 		t.Fatalf("run: %+v", res)
 	}
 	req := f.ImageRequests()[0]
-	if req.Model != "v5.5" || req.Resolution != "1k" || req.AspectRatio != "3:4" || !req.Explicit || len(req.References) != 1 {
+	if req.Model != "v5.5" || req.Resolution != "1k" || req.AspectRatio != "3:4" || req.Explicit || len(req.References) != 1 {
 		t.Errorf("image request %+v", req)
 	}
 }
