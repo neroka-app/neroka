@@ -11,7 +11,9 @@ x-logging: &logging
 
 services:
   neroka:
-    image: neroka/neroka:main
+    # Pinned by digest on 19 December 2026 (rollback exercise): builds from e7d33d0 to aa29e80
+    # run without the persona. This is a1bc8a7, the merge of pull request 5. main is e999a023…
+    image: neroka/neroka@sha256:e999a0238f992c7a0361a3b92524e5e9ce4ab25b3c0875ef293ba73a322874eb
     pull_policy: always
     restart: unless-stopped
     container_name: neroka

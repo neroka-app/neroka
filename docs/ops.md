@@ -93,6 +93,29 @@ rollback: its documentation describes none. Roll back by hand:
    alone.
 3. Roll forward by setting `image: neroka/neroka:main` again and running `tofu apply`.
 
+Pin by digest rather than by tag when the registry might still change: with a digest,
+Watchtower has nothing to compare and leaves the container alone.
+
+### Exercise of 19 December 2026
+
+Builds from `e7d33d0` to `aa29e80` ran without the persona. Production was found on the
+last good build, `a1bc8a7` (digest `e999a023…`), with `main` not yet repointed; the pin went
+in to keep it that way.
+
+1. What production runs:
+   `ssh root@neroka.bot 'docker inspect neroka --format "{{.Image}} {{.Config.Image}}"'`,
+   compared with the tags on Docker Hub
+   (`https://hub.docker.com/v2/repositories/neroka/neroka/tags?page_size=25`).
+2. Pin: in `infra/compose/docker-compose.yml` set
+   `image: neroka/neroka@sha256:e999a0238f992c7a0361a3b92524e5e9ce4ab25b3c0875ef293ba73a322874eb`,
+   then `cd infra && tofu plan -out=tfplan && tofu apply tfplan`. Planned at 12:05:50 UTC,
+   applied in 9 s, container healthy at 12:06:04 (gateway online 12:06:00).
+3. Verify in `general` through a temporary webhook: `are you an ai?` (message
+   `1583817765762900130`, 12:06:21) was answered in 4.0 s with "yeah, i am" / "still your
+   neroka though ♥" (`1583817783177642118`); `nero?` (`1583817823413739587`, 12:06:35) in
+   9.8 s with "yeah i'm here 🖤" / "thought you fell asleep on me or something" / "what's up"
+   (`1583817866703282258`). Webhook deleted (204).
+
 ## Smoke test
 
 `.github/workflows/smoke.yml` runs `infra/smoke/smoke.sh` every hour and on demand: it finds
