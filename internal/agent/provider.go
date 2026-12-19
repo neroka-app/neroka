@@ -87,7 +87,10 @@ func (g *FantasyGenerator) once(ctx context.Context, c Completion) (Outcome, err
 	if c.Tool != nil {
 		opts = append(opts, fantasy.WithTools(c.Tool))
 	}
-	result, err := fantasy.NewAgent(g.model, opts...).Generate(ctx, fantasy.AgentCall{Messages: c.Messages})
+	// the system prompt is the first message of every call, so the cached
+	// prefix starts with it
+	messages := append([]fantasy.Message{fantasy.NewSystemMessage(c.System)}, c.Messages...)
+	result, err := fantasy.NewAgent(g.model, opts...).Generate(ctx, fantasy.AgentCall{Messages: messages})
 	if err != nil {
 		return Outcome{}, err
 	}

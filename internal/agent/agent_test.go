@@ -536,3 +536,34 @@ func TestEngineWindowHasHerOwnMessagesAsAssistantTurns(t *testing.T) {
 		t.Errorf("assistant turn: %q", text.Text)
 	}
 }
+
+// Through the real provider: the system prompt is the first message of the
+// request, before the conversation.
+func TestCompleteSendsTheSystemPromptFirst(t *testing.T) {
+	fake := newFakeChat(t, script{body: chatCompletion("hey you")})
+	gen := mustGenerator(t, fake.URL)
+	_, err := gen.Complete(context.Background(), agent.Completion{
+		System:   "be neroka",
+		Messages: []fantasy.Message{fantasy.NewUserMessage("friend wrote:\nhey")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(fake.request(t, 0)["messages"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	if err = json.Unmarshal(raw, &messages); err != nil || len(messages) != 2 {
+		t.Fatalf("messages: %s", raw)
+	}
+	if messages[0].Role != "system" || messages[0].Content != "be neroka" {
+		t.Errorf("first message: %+v", messages[0])
+	}
+	if messages[1].Role != "user" {
+		t.Errorf("second message: %+v", messages[1])
+	}
+}
