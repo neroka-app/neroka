@@ -13,6 +13,7 @@ import (
 
 	dc "github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/neroka-app/neroka/internal/agent"
@@ -110,13 +111,13 @@ func newRouter(t *testing.T, sender *fakeSender, channels map[snowflake.ID]struc
 	responder := &fakeResponder{calls: make(chan agent.Request, 16), text: text}
 	log := slog.New(slog.DiscardHandler)
 	r := &discord.Router{
-		BotID:     botID,
 		Guilds:    map[snowflake.ID]struct{}{guildID: {}},
 		Channels:  channels,
 		Sender:    sender,
 		Responder: responder,
 		Log:       log,
 	}
+	r.SetBotID(botID)
 	return r, responder
 }
 
@@ -440,4 +441,43 @@ func TestRouterSharedTokenDisjointChannelAllowlists(t *testing.T) {
 	if msgs := senderB.messages(); len(msgs) != 1 || msgs[0].Channel != 20 {
 		t.Errorf("instance B answered outside its allowlist: %+v", msgs)
 	}
+}
+
+// Before READY only the token tells her id, and on READY the gateway
+// confirms it: her earlier messages must then count as hers.
+func TestRouterLearnsOwnIDOnReady(t *testing.T) {
+	sender := &fakeSender{}
+	r, _ := newRouter(t, sender, nil, "hi")
+	r.SetBotID(0)
+	if !r.Accepts(message(1, botID)) {
+		t.Fatal("precondition: without her id her own message is not recognised")
+	}
+	ready := gateway.EventReady{User: dc.OAuth2User{ID: botID}}
+	r.OnReady(&events.Ready{EventReady: ready})
+	if r.Accepts(message(2, botID)) {
+		t.Error("her own message is still answered after READY")
+	}
+	if !r.Accepts(message(3, userID)) || r.SelfID() != botID {
+		t.Errorf("self id %d", r.SelfID())
+	}
+}
+
+// A turn that ran out of time still ends in a visible message: the send
+// gets its own deadline, independent of the turn's.
+func TestRouterSendsAfterTheTurnDeadline(t *testing.T) {
+	sender := &fakeSender{}
+	r, _ := newRouter(t, sender, nil, "hi")
+	ctx, cancel := context.WithCancel(context.Background())
+	r.Responder = responderThatCancels{cancel}
+	r.Handle(ctx, message(1, userID))
+	if msgs := sender.messages(); len(msgs) != 1 || msgs[0].Content != "ok" {
+		t.Errorf("the reply was not sent after the turn's context ended: %+v", msgs)
+	}
+}
+
+type responderThatCancels struct{ cancel context.CancelFunc }
+
+func (r responderThatCancels) Reply(context.Context, agent.Request) agent.Reply {
+	r.cancel()
+	return agent.Reply{Messages: []string{"ok"}, Outcome: agent.OutcomeFailed}
 }

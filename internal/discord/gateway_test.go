@@ -124,6 +124,10 @@ func newFakeDiscord(t *testing.T) *fakeDiscord {
 			if err := writeJSON(w, map[string]any{"url": "ws" + strings.TrimPrefix(f.URL, "http") + "/ws"}); err != nil {
 				t.Errorf("fake discord: write: %v", err)
 			}
+		case r.Method == http.MethodGet && r.URL.Path == "/applications/@me":
+			if err := writeJSON(w, map[string]any{"id": botID.String(), "name": "neroka"}); err != nil {
+				t.Errorf("fake discord: write: %v", err)
+			}
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
 			f.createMessage(t, w, body, readErr)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/typing"):
@@ -244,7 +248,7 @@ func TestGatewayReconnectKeepsRoutingRules(t *testing.T) {
 		Channels:     map[snowflake.ID]struct{}{channelID: {}},
 		OpsChannel:   opsChannel,
 	}
-	client, err := discord.New(cfg, engine, slog.New(slog.DiscardHandler), "1.2.3", "0123456789", "2026-12-21T04:00:11Z", "embedded",
+	client, err := discord.New(context.Background(), cfg, engine, slog.New(slog.DiscardHandler), "1.2.3", "0123456789", "2026-12-21T04:00:11Z", "embedded",
 		bot.WithRestClientConfigOpts(rest.WithURL(f.URL)),
 		bot.WithGatewayConfigOpts(gateway.WithCompression(gateway.CompressionNone)))
 	if err != nil {

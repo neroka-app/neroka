@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/disgoorg/snowflake/v2"
@@ -107,6 +108,9 @@ type ContextGenerator interface {
 	Complete(ctx context.Context, c Completion) (Outcome, error)
 }
 
+// DefaultWindowTimeout is the budget of the channel read before a turn.
+const DefaultWindowTimeout = 4 * time.Second
+
 // ToolNote is appended to the system prompt when the channel tool exists.
 // It is static: nothing volatile goes into the system prompt.
 const ToolNote = "Before the last user message comes the earlier conversation of this Discord channel: each user turn is quoted speech by the named author, each assistant turn is something you already said. You have already answered all of it; respond only to the last user message, in your own voice (lowercase, plain text, English). You can call read_earlier_messages to read earlier messages of this channel. Use it only when the visible conversation is not enough; never for small talk."
@@ -124,6 +128,9 @@ type Engine struct {
 	// the channel's recent messages and offers the channel tool.
 	Store   window.Store
 	Builder *window.Builder
+	// WindowTimeout bounds the channel read; zero means DefaultWindowTimeout.
+	// A slow, rate-limited or failed read costs the window, never the reply.
+	WindowTimeout time.Duration
 }
 
 // Reply runs one turn: policy, model, English check, outbound rules. It
@@ -201,7 +208,13 @@ func (e *Engine) completion(ctx context.Context, msg Request, stats *Stats) (Com
 	if e.Store == nil || e.Builder == nil || e.Builder.Config.Messages <= 0 {
 		return c, nil
 	}
-	latest, err := e.Store.Latest(ctx, msg.ChannelID, 100)
+	timeout := e.WindowTimeout
+	if timeout == 0 {
+		timeout = DefaultWindowTimeout
+	}
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	latest, err := e.Store.Latest(readCtx, msg.ChannelID, 100)
 	if err != nil {
 		return c, fmt.Errorf("read channel: %w", err)
 	}

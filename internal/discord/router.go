@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -39,7 +40,6 @@ type Responder interface {
 // Router applies the routing rules. It lives outside the gateway session, so
 // a reconnect does not change what it answers.
 type Router struct {
-	BotID     snowflake.ID
 	Guilds    map[snowflake.ID]struct{} // fail closed: only these guilds are served
 	Channels  map[snowflake.ID]struct{} // optional narrowing inside the guilds
 	Sender    Sender
@@ -49,6 +49,7 @@ type Router struct {
 	// TurnTimeout bounds one turn; zero means config.TurnTimeout.
 	TurnTimeout time.Duration
 
+	self         atomic.Uint64
 	mu           sync.Mutex
 	seen         map[snowflake.ID]time.Time
 	channelLocks map[snowflake.ID]*sync.Mutex
@@ -58,7 +59,7 @@ type Router struct {
 // webhook, in an allowed guild and channel, not from the bot itself or
 // another bot account, and not one it has already handled.
 func (r *Router) Accepts(msg *discord.Message) bool {
-	if msg.Author.ID == r.BotID {
+	if msg.Author.ID == r.SelfID() {
 		return false
 	}
 	if msg.Author.Bot && msg.WebhookID == nil {
@@ -112,6 +113,17 @@ func (r *Router) alreadySeen(id snowflake.ID) bool {
 	r.seen[id] = now
 	return false
 }
+
+// SetBotID records her own user id: before the gateway is ready only the
+// token tells it, and on READY the gateway confirms it.
+func (r *Router) SetBotID(id snowflake.ID) { r.self.Store(uint64(id)) }
+
+// SelfID is her own user id (0 until it is known).
+func (r *Router) SelfID() snowflake.ID { return snowflake.ID(r.self.Load()) }
+
+// OnReady runs on the gateway READY event and fixes her own user id, so her
+// earlier messages are recognised as hers in the conversation window.
+func (r *Router) OnReady(e *events.Ready) { r.SetBotID(e.User.ID) }
 
 // OnMessageCreate handles a gateway event. Each turn runs in its own
 // goroutine so a slow model call never holds up the event loop.

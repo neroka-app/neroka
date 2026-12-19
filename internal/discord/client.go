@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -53,7 +54,7 @@ type Client struct {
 // (tests point the REST client and the gateway at fakes). It opens no
 // connection and never touches presence, status, avatar or username: another
 // runtime shares this bot token.
-func New(cfg config.Config, responder Responder, log *slog.Logger, version, commit, buildDate, personaSource string, opts ...bot.ConfigOpt) (*Client, error) {
+func New(ctx context.Context, cfg config.Config, responder Responder, log *slog.Logger, version, commit, buildDate, personaSource string, opts ...bot.ConfigOpt) (*Client, error) {
 	router := &Router{
 		Guilds:    cfg.Guilds,
 		Channels:  cfg.Channels,
@@ -64,6 +65,7 @@ func New(cfg config.Config, responder Responder, log *slog.Logger, version, comm
 		bot.WithLogger(log),
 		bot.WithRestConfigOpts(rest.WithDefaultAllowedMentions(noMentions)),
 		bot.WithEventListenerFunc(router.OnMessageCreate),
+		bot.WithEventListenerFunc(router.OnReady),
 		bot.WithGatewayConfigOpts(
 			gateway.WithIntents(gateway.IntentGuildMessages, gateway.IntentMessageContent),
 		),
@@ -73,7 +75,16 @@ func New(cfg config.Config, responder Responder, log *slog.Logger, version, comm
 		return nil, err
 	}
 	sender := &RESTSender{Rest: client.Rest}
-	router.BotID = client.ID()
+	// her own user id must be known before the first message is handled: the
+	// token only yields it once the gateway is ready, so one REST call
+	// resolves it here and the READY event confirms it
+	if app, appErr := client.Rest.GetCurrentApplication(rest.WithCtx(ctx)); appErr == nil {
+		router.SetBotID(app.ID)
+	}
+	if router.SelfID() == 0 {
+		client.Close(context.WithoutCancel(ctx))
+		return nil, errors.New("could not determine the bot's own user id (GET /applications/@me); the Discord token may be invalid")
+	}
 	router.Sender = sender
 	return &Client{bot: client, router: router, log: log, notice: &StartupNotice{
 		Sender:        sender,
@@ -95,12 +106,12 @@ func (c *Client) SetResponder(r Responder) { c.router.Responder = r }
 // channel tool: this is the only read path, and it reads one channel per
 // call, the one the message came from.
 func NewChannelStore(c *Client) window.Store {
-	return &channelStore{rest: c.bot.Rest, selfID: c.router.BotID}
+	return &channelStore{rest: c.bot.Rest, router: c.router}
 }
 
 type channelStore struct {
 	rest   rest.Rest
-	selfID snowflake.ID
+	router *Router
 }
 
 // Latest implements window.Store.
@@ -125,7 +136,7 @@ func (s *channelStore) read(ctx context.Context, channelID, beforeID snowflake.I
 		m := &msgs[i]
 		wm := window.Message{
 			ID: m.ID, AuthorID: m.Author.ID, Author: m.Author.EffectiveName(), Content: m.Content,
-			Self: m.Author.ID == s.selfID, OtherBot: m.Author.Bot && m.WebhookID == nil,
+			Self: m.Author.ID == s.router.SelfID(), OtherBot: m.Author.Bot && m.WebhookID == nil,
 		}
 		for _, a := range m.Attachments {
 			wm.Attachments = append(wm.Attachments, "[attachment: "+a.Filename+"]")
@@ -147,7 +158,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := c.bot.OpenGateway(ctx); err != nil {
 		return err
 	}
-	c.log.Info("gateway online", "bot_id", c.router.BotID.String(), "guilds", len(c.router.Guilds), "channels", len(c.router.Channels))
+	c.log.Info("gateway online", "bot_id", c.router.SelfID().String(), "guilds", len(c.router.Guilds), "channels", len(c.router.Channels))
 	// Exactly once per process start, never again on a reconnect: disgo
 	// reconnects inside OpenGateway's session and Run is not re-entered.
 	c.notice.Post(ctx)

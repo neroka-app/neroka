@@ -482,3 +482,57 @@ func (g *regenGenerator) Complete(_ context.Context, c agent.Completion) (agent.
 	g.second, g.reminder = c.Messages, c.System
 	return agent.Outcome{Text: "hey oppa"}, nil
 }
+
+// slowStore takes longer than the window budget.
+type slowStore struct{ delay time.Duration }
+
+func (s *slowStore) Latest(ctx context.Context, _ snowflake.ID, _ int) ([]window.Message, error) {
+	select {
+	case <-time.After(s.delay):
+		return nil, errors.New("rate limited")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *slowStore) Before(ctx context.Context, _ snowflake.ID, _ snowflake.ID, _ int) ([]window.Message, error) {
+	return s.Latest(ctx, 0, 0)
+}
+
+// A rate-limited or slow window read costs the context, never the reply.
+func TestEngineSlowWindowReadStillReplies(t *testing.T) {
+	gen := &recordingGenerator{}
+	e := quietEngine(gen)
+	e.WindowTimeout = 20 * time.Millisecond
+	e.Store = &slowStore{delay: 500 * time.Millisecond}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	start := time.Now()
+	reply := e.Reply(context.Background(), msg("hi"))
+	if reply.Outcome != agent.OutcomeReply || time.Since(start) > 400*time.Millisecond {
+		t.Errorf("reply %+v after %v", reply, time.Since(start))
+	}
+	if len(gen.completions[0].Messages) != 1 {
+		t.Errorf("the turn must go on without a window: %d messages", len(gen.completions[0].Messages))
+	}
+}
+
+// Her own earlier messages are assistant turns in the prompt.
+func TestEngineWindowHasHerOwnMessagesAsAssistantTurns(t *testing.T) {
+	gen := &recordingGenerator{}
+	e := quietEngine(gen)
+	e.Store = &fakeChannel{msgs: []window.Message{
+		{ID: 1, AuthorID: 9, Author: "ann", Content: "hey"},
+		{ID: 2, AuthorID: 1, Author: "neroka", Content: "hi you", Self: true},
+	}}
+	e.Builder = agent.NewWindowBuilder(window.Config{Messages: 40, MaxChars: 6000})
+	trigger := msg("and?")
+	trigger.MessageID = 3
+	e.Reply(context.Background(), trigger)
+	msgs := gen.completions[0].Messages
+	if len(msgs) != 3 || msgs[1].Role != fantasy.MessageRoleAssistant {
+		t.Fatalf("prompt: %+v", msgs)
+	}
+	if text, _ := fantasy.AsContentType[fantasy.TextPart](msgs[1].Content[0]); text.Text != "hi you" {
+		t.Errorf("assistant turn: %q", text.Text)
+	}
+}

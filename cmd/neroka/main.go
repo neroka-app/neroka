@@ -121,7 +121,7 @@ func buildService(ctx context.Context, cfg config.Config, log *slog.Logger) (*se
 	if err != nil {
 		return nil, err
 	}
-	client, err := discord.New(cfg, nil, log, version, commit, date, seed.Source)
+	client, err := discord.New(ctx, cfg, nil, log, version, commit, date, seed.Source)
 	if err != nil {
 		return nil, fmt.Errorf("build discord client: %w", err)
 	}
