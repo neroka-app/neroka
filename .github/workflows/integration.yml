@@ -57,7 +57,7 @@ jobs:
           load: true
           tags: ${{ env.IMAGE }}
           build-args: |
-            VERSION=ci
+            VERSION=sha-${{ steps.sha.outputs.short }}
             COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
