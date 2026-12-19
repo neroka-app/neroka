@@ -4,7 +4,7 @@
 # `integration`.
 #
 # Secrets are only available to branches of this repository. On a pull
-# request without them (a fork, or Dependabot) the job skips with a clear
+# request without them (a fork) the job skips with a clear
 # message: the same job runs on main after the merge, before the image is
 # published. Elsewhere a missing secret fails the job.
 # The test setup is created per run through the Discord API with the bot
@@ -16,10 +16,21 @@ name: Integration
 on:
   pull_request:
   workflow_call:
+    secrets:
+      DISCORD_BOT_TOKEN:
+        required: true
+      ZAI_API_KEY:
+        required: true
 
 permissions:
   contents: read
 
+
+# one run at a time per pull request or branch; a newer run waits, so a
+# webhook is never deleted under a running test
+concurrency:
+  group: integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 env:
   IMAGE: neroka/neroka:ci
@@ -29,6 +40,7 @@ jobs:
   integration:
     name: integration
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -41,7 +53,7 @@ jobs:
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: |
           missing=0
-          test -n "$DISCORD_BOT_TOKEN" || { echo "::error::secret DISCORD_BOT_TOKEN is not available to this run (pull requests from forks and from Dependabot do not get repository secrets)"; missing=1; }
+          test -n "$DISCORD_BOT_TOKEN" || { echo "::error::secret DISCORD_BOT_TOKEN is not available to this run (pull requests from forks do not get repository secrets)"; missing=1; }
           test -n "$ZAI_API_KEY" || { echo "::error::secret ZAI_API_KEY is not available to this run"; missing=1; }
           if [ "$missing" = 1 ] && [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "::warning::skipping the integration job on this pull request: the repository secrets are not available here. The same job runs on main after the merge, before the image is published."
@@ -115,7 +127,7 @@ jobs:
         run: go test -tags=integration -v -count=1 -timeout 15m ./integration/...
       - name: container logs
         if: failure() && steps.secrets.outputs.skip != 'true'
-        run: docker logs neroka > container.log 2>&1
+        run: docker logs neroka > container.log 2>&1 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.secrets.outputs.skip != 'true'
         with:

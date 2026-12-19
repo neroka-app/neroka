@@ -171,16 +171,30 @@ its own test setup per run; nothing is stored in the repository. A pull
 request from a fork fails with a clear message instead of running half a
 suite; nothing of Neroka's own workflows uses `pull_request_target`.
 
-### Scheduled rebuild
+### Staying current
 
-The Sunday pipeline rebuilds `main` from the default branch with
-`pull: true`. A rebuild refreshes the Alpine base image (`alpine:3.23`),
-the Go builder image (`golang:1.27-alpine`) and the binary's build date,
-so `neroka/neroka:main` gets a new digest and the server's Watchtower
-restarts on it. It does not refresh Go modules, action SHAs or the
-Watchtower version: those move only through the weekly grouped pull
-requests of [Dependabot](.github/dependabot.yml) (`gomod`, `github-actions`
-and `docker`), which run the same checks.
+- **Weekly rebuild** (Sunday 04:00 UTC, `docker.yml`): rebuilds `main`
+  with `pull: true`. This refreshes the Alpine base image
+  (`alpine:3.23`), the Go builder image (`golang:1.27-alpine`) and the
+  binary's build date, so `neroka/neroka:main` gets a new digest
+  (`YYYYMMDD` tag as well) and the server's Watchtower restarts on it.
+- **Weekly action pins** (Sunday 05:30 UTC,
+  [actions-up.yml](.github/workflows/actions-up.yml)): `actions-up`
+  rewrites every pinned action to its latest release at least three days
+  old, as a full commit SHA with a `# vX.Y.Z` comment, and opens or
+  updates one pull request on `chore/actions-up`. It runs `ci` and
+  `integration` like any other and is merged by hand until auto-merge is
+  switched on.
+- **Workflow lint** (`ci`): [arbitre](https://arbitre.jdx.dev) v3.1.0
+  runs on every check with its online checks, under the `default`
+  profile with the policy rules as errors (`.github/arbitre.yaml`):
+  pinned commits, declared `permissions:`, `timeout-minutes`. Nothing is
+  suppressed; a false positive gets a durable `ignores` entry with a
+  reason and an expiry date. Locally:
+  `curl -fsSL https://arbitre.jdx.dev/install.sh | sh && arbitre` (or
+  `docker run --rm -v "$PWD:/repo" -e GITHUB_TOKEN ghcr.io/jdx/arbitre:3.1.0`).
+- **Go modules are not updated by any of these.** Bump them in a pull
+  request by hand (`go get -u ./... && go mod tidy`).
 
 ## Known issues
 

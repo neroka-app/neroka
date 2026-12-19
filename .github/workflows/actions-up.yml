@@ -1,0 +1,62 @@
+# Weekly update of the pinned action commits with actions-up: the latest
+# release at least three days old, written as a full commit SHA with a
+# version comment. One pull request on the branch chore/actions-up carries
+# the result; it runs ci and integration like any other and is merged by
+# hand until auto-merge is switched on. Nothing changes: nothing happens.
+name: actions-up
+
+on:
+  schedule:
+    - cron: "30 5 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: actions-up
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: actions-up
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: update pins
+        run: npx --yes actions-up@2.1.0 --yes --min-age 3 --style sha --json > report.json
+      - name: changed?
+        id: changes
+        run: |
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: pull request
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/actions-up
+          git commit -am "chore: update GitHub Actions pins"
+          git push --force-with-lease origin chore/actions-up
+          {
+            echo "Weekly update of the pinned GitHub Actions with actions-up."
+            echo
+            echo '```json'
+            cat report.json
+            echo '```'
+          } > body.md
+          gh pr create --base main --head chore/actions-up \
+            --title "chore: update GitHub Actions pins" --body-file body.md \
+            || gh pr edit chore/actions-up --title "chore: update GitHub Actions pins" --body-file body.md
