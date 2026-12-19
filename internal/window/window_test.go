@@ -242,3 +242,20 @@ func TestToolLimits(t *testing.T) {
 		t.Errorf("a failing store must surface as an error result: %+v", res)
 	}
 }
+
+// Her own messages carry the bot flag on real Discord: they are hers, not
+// another bot's, and stay in the window as assistant turns.
+func TestHerOwnBotFlaggedMessagesStayInTheWindow(t *testing.T) {
+	if window.IsOtherBot(true, true, false) || !window.IsOtherBot(false, true, false) || window.IsOtherBot(false, false, true) {
+		t.Error("classification: own messages are hers, other bot accounts are not, webhooks are kept")
+	}
+	msgs := []window.Message{
+		msg(10, annID, "ann", "hey"),
+		{ID: 11, AuthorID: selfID, Author: "neroka", Content: "hi you", Self: true, OtherBot: true},
+		msg(12, annID, "ann", "good"),
+	}
+	w := window.New(window.Config{Messages: 40, MaxChars: 6000}).Build(1, msgs)
+	if got := renderText(w); got != "ann wrote: / hey | [neroka] hi you | ann wrote: / good | " {
+		t.Errorf("turns: %q", got)
+	}
+}

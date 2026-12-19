@@ -22,6 +22,13 @@ type Message struct {
 	Self        bool // one of her own messages
 }
 
+// IsOtherBot classifies a message as another bot's: flagged as a bot, not
+// posted through a webhook, and not her own (her messages carry the bot
+// flag too).
+func IsOtherBot(self, bot, webhook bool) bool {
+	return bot && !webhook && !self
+}
+
 // Store reads a channel's messages, oldest first.
 type Store interface {
 	// Latest returns up to limit messages ending at the newest.
@@ -146,7 +153,7 @@ func (b *Builder) Build(channelID snowflake.ID, msgs []Message) Window {
 func render(msgs []Message) rendered {
 	var w rendered
 	for _, m := range msgs {
-		if m.OtherBot || (strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0) {
+		if m.OtherBot && !m.Self || (strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0) {
 			continue
 		}
 		body := m.Content

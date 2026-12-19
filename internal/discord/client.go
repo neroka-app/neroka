@@ -136,7 +136,8 @@ func (s *channelStore) read(ctx context.Context, channelID, beforeID snowflake.I
 		m := &msgs[i]
 		wm := window.Message{
 			ID: m.ID, AuthorID: m.Author.ID, Author: m.Author.EffectiveName(), Content: m.Content,
-			Self: m.Author.ID == s.router.SelfID(), OtherBot: m.Author.Bot && m.WebhookID == nil,
+			Self:     m.Author.ID == s.router.SelfID(),
+			OtherBot: window.IsOtherBot(m.Author.ID == s.router.SelfID(), m.Author.Bot, m.WebhookID != nil),
 		}
 		for _, a := range m.Attachments {
 			wm.Attachments = append(wm.Attachments, "[attachment: "+a.Filename+"]")
