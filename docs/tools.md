@@ -209,10 +209,17 @@ Flow:
 3. The plan model reads the source (the source goes to the plan model
    only, never to the image model) with the fragments of the original and
    an embedded addendum: a refusal object when the person in the source is
-   or looks under 18 or the setting is school-aged; her alone in frame; a
-   camera story; no visible device; underwear intact; nothing about her
-   face, hair or body, which the references carry.
-4. The same repair, validation and corrective retries as photobooth.
+   or looks under 18 or the setting is school-aged; her alone in frame;
+   underwear intact; nothing about her face, hair or body, which the
+   references carry.
+4. Repair, validation and corrective retries as in photobooth, under
+   mimic's own rules (`promptcheck.SourceRules`). A source that is a
+   selfie is the point of the tool: the device rules of the booth (no
+   phone or camera in the shot, no "selfie", a camera story, the phone
+   constraint sentence) do not apply, and the wording is not rewritten.
+   Identity (nothing about her face, hair or body), underwear and the
+   solo rule do apply, and so do the minor-coded refusal and the check.
+
 5. The written prompt passes the hard content rule.
 6. Image, gate, sidecar and output as photobooth. The references are the
    default face reference, the requested ids and the planned ids; the
@@ -321,7 +328,7 @@ From the NanoGPT documentation and from the live runs of 2026-12-19.
 | loupe-rs | no image-size guard, no retry | 10 MB guard; the client |
 | loupe-rs | the answer was trusted blindly, in explicit prose | a validated verdict for the gate; descriptions asked clinical and cut at 600 characters |
 | loupe-rs | `max_tokens` 2048 truncated answers at effort `max` | 8192, and a cut-off answer is named (seen live: a verdict cut at 2048) |
-| mimic | no plan validation at all | the same repair, validation and corrective retries |
+| mimic | no plan validation at all | repair, validation and corrective retries under its own rules: the device rules off, identity, underwear and the solo rule on |
 | mimic | blind send | the gate |
 | mimic | accepted webp by name but could not read its dimensions | jpeg and png, stated |
 | all three | model ids and base URLs as constants | configuration |
@@ -345,7 +352,7 @@ are under `/tmp/neroka/tools-work/`, outside the repository.
 | the same image request by hand, without `show_explicit_content` | the same 403 | | none |
 | photobooth, `bytedance/seedream-v5.5` | image made; the check's answer was cut off at 2048 tokens; picture discarded (`gate_failed`); 132 s | plan `chatcmpl-d171fea8-a8be-...`, image `media-image:e95e1a31-...:wcer0i`, check `chatcmpl-cf6c2972-b0e6-...` | $0.0086, $0.0266, $0.0121 |
 | photobooth, `bytedance/seedream-v5.5`, after the fix | plan in 1 attempt; image in 28.9 s with the check; identity match, no defect, not minor-coded; PNG 886 x 1182; 112 s | plan `chatcmpl-3a744a72-fe5e-...`, image `media-image:e95e1a31-...:uvnf16`, check `chatcmpl-bf816686-23ca-...` | $0.0066, $0.0266, $0.0092 |
-| mimic, the rooftop picture as source, note "the same shot at night, city lights behind her" | analysis 1 failed validation (a device in the shot), analysis 2 passed; image in 66 s with the check; identity match, not minor-coded; PNG 886 x 1182; 490 s | `chatcmpl-5c2b68fe-f339-...`, `chatcmpl-d4dafb53-a1fa-...`, image `media-image:e95e1a31-...:t8zutk`, check `chatcmpl-0b60544e-e42c-...` | $0.0120, $0.0062, $0.0266, $0.0088 |
+| mimic, the rooftop picture as source, note "the same shot at night, city lights behind her" | analysis 1 failed validation (a device in the shot; the device rules no longer apply to mimic), analysis 2 passed; image in 66 s with the check; identity match, not minor-coded; PNG 886 x 1182; 490 s | `chatcmpl-5c2b68fe-f339-...`, `chatcmpl-d4dafb53-a1fa-...`, image `media-image:e95e1a31-...:t8zutk`, check `chatcmpl-0b60544e-e42c-...` | $0.0120, $0.0062, $0.0266, $0.0088 |
 | loupe on the mimic picture, "where is she and what is she wearing?" | a clinical answer in 11 s | `chatcmpl-eeb8f259-04c4-...` | $0.0039 |
 
 Three pictures were generated, $0.0798; nine chat calls, $0.0752. The
@@ -366,7 +373,24 @@ refusal path.
 
 ## Phase B: what the wiring needs
 
-Build the three tools once, at start:
+Not started; it begins when the channel tool has landed, because both
+touch `internal/agent`. The shape agreed with the owner:
+
+- The model gets three typed tools: `take_a_picture` (a short wish),
+  `look_at_image` (images she is sent or made, with an optional question)
+  and `restyle_image` (a source and a note). They wrap `photobooth.Run`,
+  `loupe.Describe` and `mimic.Run`; the input structs with their
+  `json` and `description` tags are in the packages.
+- A turn that will take longer than a few seconds first answers with one
+  short acknowledgement line in her voice, and the result follows as a
+  second message when it is ready. The harness posts both, not the model.
+- A picture goes to Discord only after the gate passed. A refused or
+  failed call becomes one plain line with its reason, never silence.
+- Without `NEROKA_NANOGPT_API_KEY` the three tools are disabled and the
+  model is told so on call (`disabled`).
+- Every call is logged with its cost, from the ledger entries.
+
+Build once at start:
 
     cfg := tools.FromEnv()
     core := tools.NewCore(cfg, toolspolicy.New(policy.NewLists()))
@@ -378,41 +402,15 @@ Build the three tools once, at start:
     pb := photobooth.New(core, gate, tree)
     mm := mimic.New(core, gate, tree)
 
-None of them fails to build. A missing key, a wrong variable or a broken
-tree is answered by every call, with a reason code. `tree` must be a
-non-nil `*assets.Tree` (an empty one is fine when the core refuses).
-
-fantasy v0.48.5 builds a typed tool with `fantasy.NewAgentTool[TInput]`
-and reads the `json`, `description` and `enum` struct tags for the
-schema. The input structs are `loupe` (see below), `photobooth.Input` and
-`mimic.Input`.
-
-- `photobooth`, not parallel (the cap is not atomic across calls), one
-  call at a time. Description for the model: "Make a picture of Neroka
-  from a short wish. The wish is a mood, not a shot list; do not describe
-  her face, hair or body, the booth knows her references. One picture per
-  call; it costs money and takes about two minutes. Returns the saved
-  path and what the check said, or a reason."
-- `mimic`, not parallel. Description: "Recreate a photo with Neroka as the
-  person: the pose, the place and the light of the source, her face from
-  her references. Give the path of a jpeg or png. Costs money and takes
-  minutes."
-- `loupe`, parallel. Input: `images []string` (paths) and `question
-  string`. Description: "Look at images and answer a question about them,
-  or describe them. Clinical, short."
-
-Return: `fantasy.NewTextResponse(res.Text())` on success;
-`fantasy.NewTextErrorResponse(res.Text())` with a nil error on a refusal
-or failure, so the model sees the reason and the run goes on.
-
-Deadlines: a call needs its own budget, not the turn's. Worst case is
-three plan calls, three images and three checks; two to eight minutes
-were seen. The context passed to `Run` should allow at least 15 minutes.
-
-Before the first call, the persona should know the rules she cannot see in
-code: every picture is checked against her face and a mismatch costs
-another picture; a day at the cap ends the pictures until the next UTC
-day; explicit wishes need an exit outside the region block.
+None of them fails to build; `tree` must be a non-nil `*assets.Tree`.
+fantasy v0.48.5 builds a typed tool with `fantasy.NewAgentTool[TInput]`.
+Return `fantasy.NewTextResponse(res.Text())` on success and
+`fantasy.NewTextErrorResponse(res.Text())` with a nil error on a refusal.
+A call needs its own deadline, not the turn's: two to eight minutes were
+seen, the worst case is three plans, three pictures and three checks.
+The two image tools must not run in parallel: the cap is not atomic across
+calls. `nerokatools --trace <file>` shows every provider exchange while
+wiring.
 
 ## Open
 
@@ -423,10 +421,6 @@ day; explicit wishes need an exit outside the region block.
   lower effort for the plan and the check would shorten a picture from
   minutes; the quality was not compared.
 - The size sent with Seedream 5.5 is `1k`, its cheapest tier.
-- mimic applies photobooth's whole validator, so a source that is a
-  selfie is rewritten into a camera story (seen live: one correction).
-  Whether a source with a second person should stay as it is, is not
-  decided.
 - The validator's partner rule lists neutral body words only; a prompt
   that names a partner through crude anatomy alone is not caught by it.
 - The four reference JPEGs are the owner's "for now"; the lock pins them

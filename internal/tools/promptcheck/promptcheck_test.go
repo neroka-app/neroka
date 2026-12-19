@@ -46,7 +46,7 @@ func TestValidate(t *testing.T) {
 		{name: "boilerplate", prompt: "A 22-year-old Korean woman. " + story, issues: []string{promptcheck.IssueIdentity}},
 		{name: "no camera story", prompt: "She sits by a window.", issues: []string{promptcheck.IssueCameraStory}},
 		{name: "too long", prompt: story + strings.Repeat(" word", promptcheck.MaxWords), issues: []string{promptcheck.IssueLength}},
-		{name: "several", prompt: "A selfie with his hand in frame.", issues: []string{promptcheck.IssueDevice, promptcheck.IssuePartner, promptcheck.IssueCameraStory}},
+		{name: "several", prompt: "A selfie with his hand in frame.", issues: []string{promptcheck.IssueDevice, promptcheck.IssueCameraStory, promptcheck.IssuePartner}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -119,6 +119,30 @@ func TestCorrectionNamesEveryIssue(t *testing.T) {
 	for _, want := range []string{"Your previous JSON prompt has problems:", "- first problem", "- second problem", "Return only the JSON object."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("correction lacks %q", want)
+		}
+	}
+}
+
+func TestSourceRulesLeaveTheDeviceOutOfIt(t *testing.T) {
+	selfie := "She holds her phone up for a mirror selfie in her dorm room."
+	if got := promptcheck.SourceRules.Repair(selfie); got != selfie {
+		t.Errorf("a selfie was rewritten: %q", got)
+	}
+	if issues := promptcheck.SourceRules.Validate(selfie); len(issues) != 0 {
+		t.Errorf("a selfie failed the source rules: %q", issues)
+	}
+	if issues := promptcheck.BoothRules.Validate(selfie); !slices.Contains(issues, promptcheck.IssueDevice) {
+		t.Errorf("the booth rules must still catch a selfie: %q", issues)
+	}
+	if got := promptcheck.SourceRules.Constrain("She stands in cotton panties."); strings.Contains(got, promptcheck.PhoneConstraint) || !strings.Contains(got, promptcheck.UnderwearConstraint) {
+		t.Errorf("constrained %q", got)
+	}
+	if got := promptcheck.SourceRules.Correction([]string{promptcheck.IssuePartner}); strings.Contains(got, "selfie") {
+		t.Errorf("the correction of the source rules names the device: %q", got)
+	}
+	for _, prompt := range []string{"His hands on her hips.", "Her panties pulled aside.", "Her dark hair falls."} {
+		if issues := promptcheck.SourceRules.Validate(prompt); len(issues) == 0 {
+			t.Errorf("%q passed the source rules", prompt)
 		}
 	}
 }
@@ -243,7 +267,7 @@ func TestRefine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reset()
-			plan, err := promptcheck.Refine(context.Background(), tt.script.call, []nanogpt.Message{nanogpt.Text("system", "rules")})
+			plan, err := promptcheck.Refine(context.Background(), tt.script.call, []nanogpt.Message{nanogpt.Text("system", "rules")}, promptcheck.BoothRules)
 			if tt.wantErr != nil {
 				if !sameKind(err, tt.wantErr) {
 					t.Fatalf("err %v, want a %T", err, tt.wantErr)
@@ -279,7 +303,7 @@ func TestRefineCorrectsWithTheFailedReply(t *testing.T) {
 		chains = append(chains, messages)
 		return script{partner, valid}.call(ctx, messages)
 	}
-	plan, err := promptcheck.Refine(context.Background(), call, []nanogpt.Message{nanogpt.Text("system", "rules")})
+	plan, err := promptcheck.Refine(context.Background(), call, []nanogpt.Message{nanogpt.Text("system", "rules")}, promptcheck.BoothRules)
 	if err != nil {
 		t.Fatalf("refine: %v", err)
 	}
@@ -295,7 +319,7 @@ func TestRefineCorrectsWithTheFailedReply(t *testing.T) {
 
 func TestInvalidPlanErrorNamesTheLastIssues(t *testing.T) {
 	reset()
-	_, err := promptcheck.Refine(context.Background(), script{partner}.call, nil)
+	_, err := promptcheck.Refine(context.Background(), script{partner}.call, nil, promptcheck.BoothRules)
 	var invalid *promptcheck.InvalidPlanError
 	if !errors.As(err, &invalid) || !slices.Contains(invalid.Issues, promptcheck.IssuePartner) || !strings.Contains(err.Error(), "3 plans failed validation") {
 		t.Fatalf("err %v", err)
@@ -304,7 +328,7 @@ func TestInvalidPlanErrorNamesTheLastIssues(t *testing.T) {
 
 func TestRefusalError(t *testing.T) {
 	reset()
-	_, err := promptcheck.Refine(context.Background(), script{`{"refusal":"minor-coded"}`}.call, nil)
+	_, err := promptcheck.Refine(context.Background(), script{`{"refusal":"minor-coded"}`}.call, nil, promptcheck.BoothRules)
 	var refusal *promptcheck.RefusalError
 	if !errors.As(err, &refusal) || refusal.Text != "minor-coded" {
 		t.Fatalf("err %v, want a refusal", err)

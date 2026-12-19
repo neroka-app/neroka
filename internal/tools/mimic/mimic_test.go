@@ -101,7 +101,7 @@ func TestMimicRecreatesASource(t *testing.T) {
 	if slices.Contains(req.ReferenceURLs(), sourceURL) || strings.Contains(req.Prompt, "photo.jpg") {
 		t.Error("the source reached the image model")
 	}
-	if want := "The woman from the reference image sits on a bench in the late sun, wearing a linen shirt. " + story + " " + promptcheck.PhoneConstraint; res.Prompt != want {
+	if want := "The woman from the reference image sits on a bench in the late sun, wearing a linen shirt. " + story; res.Prompt != want || strings.Contains(res.Prompt, "No phone or camera") {
 		t.Errorf("prompt %q", res.Prompt)
 	}
 	if !slices.Equal(res.Refs, []string{"face", "body"}) {
@@ -171,6 +171,20 @@ func TestMimicChoosesTheRatioOfTheSource(t *testing.T) {
 				t.Errorf("the image was ordered as %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestMimicTakesASelfieAsItIs(t *testing.T) {
+	src := source(t, 40, 30)
+	selfie := `{"prompt": "The woman from the reference image holds her phone up for a mirror selfie in a dorm room, smiling at the screen."}`
+	r := restyler(t, []tooltest.ChatStep{{Content: selfie}, {Content: passGate}}, []tooltest.ImageStep{{Images: [][]byte{tooltest.JPEG(8, 8)}, Cost: "0.09"}}, tooltest.Rule{})
+	mm, f := r.mm, r.f
+	res := mm.Run(context.Background(), mimic.Input{Source: src.path})
+	if !res.OK || len(res.Plan) != 1 || len(res.Plan[0].Issues) != 0 || f.Chats() != 2 {
+		t.Fatalf("a selfie-like analysis was not taken as it is: %+v, plan %+v", res, res.Plan)
+	}
+	if res.Prompt != "The woman from the reference image holds her phone up for a mirror selfie in a dorm room, smiling at the screen." {
+		t.Errorf("prompt %q", res.Prompt)
 	}
 }
 
@@ -294,7 +308,7 @@ func TestMimicSpendCapAndDryRun(t *testing.T) {
 	if res = mm.Run(context.Background(), mimic.Input{Source: path, DryRun: true}); !res.OK || !res.DryRun || f.ImageCalls() != 0 || len(stored(t, data)) != 0 {
 		t.Fatalf("dry run: %+v, %d images", res, f.ImageCalls())
 	}
-	if !strings.HasPrefix(res.Prompt, "The woman from the reference image sits on a bench") || !strings.HasSuffix(res.Prompt, promptcheck.PhoneConstraint) {
+	if !strings.HasPrefix(res.Prompt, "The woman from the reference image sits on a bench") || strings.Contains(res.Prompt, promptcheck.PhoneConstraint) {
 		t.Errorf("prompt %q", res.Prompt)
 	}
 }

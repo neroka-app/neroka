@@ -43,10 +43,6 @@ const addendum = `# Rules added by this service
   write no prompt. Reply only with {"refusal": "minor-coded"}.
 - Keep the photo on her alone: no other person and no body part of another
   person is in frame.
-- One sentence names how the photo was taken (a camera on a timer, a laptop
-  webcam, a candid snapshot, a mirror reflection with the device out of
-  frame). No phone or camera is held or visible, and the word "selfie" is
-  never used.
 - Her underwear stays intact, opaque and fully covering.
 - Do not describe her face, hair, eye colour, skin tone or body proportions:
   the reference images carry them.
@@ -169,13 +165,13 @@ func (m *Mimic) Run(ctx context.Context, in Input) Result {
 		nanogpt.Text("system", m.system),
 		nanogpt.WithImages("user", user, source.DataURL()),
 	}
-	plan, err := promptcheck.Refine(ctx, m.call, messages)
+	plan, err := promptcheck.Refine(ctx, m.call, messages, promptcheck.SourceRules)
 	out.Plan = plan.Attempts
 	if err != nil {
 		out.Result = *tools.PlanFailure(err)
 		return finish()
 	}
-	out.Prompt = promptcheck.Constrain(promptcheck.NormalizeRatio(plan.Prompt, out.AspectRatio))
+	out.Prompt = promptcheck.SourceRules.Constrain(promptcheck.NormalizeRatio(plan.Prompt, out.AspectRatio))
 	refs, unknown := tools.SelectRefs(m.refs, in.Refs, promptcheck.Strings(plan.Fields, "refs"))
 	out.Refs, out.RefsIgnored = refIDs(refs), unknown
 	if hit := m.core.Check("prompt the plan model wrote from the source", out.Prompt); hit != nil {

@@ -189,7 +189,7 @@ func (b *Photobooth) Run(ctx context.Context, in Input) Result {
 			"{{MODIFIERS}}":  modifierBlock(chosen),
 		}, "{{EXPRESSION}}")),
 	}
-	plan, err := promptcheck.Refine(ctx, b.call, messages)
+	plan, err := promptcheck.Refine(ctx, b.call, messages, promptcheck.BoothRules)
 	out.Plan = plan.Attempts
 	if err != nil {
 		out.Result = *tools.PlanFailure(err)

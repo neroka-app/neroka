@@ -94,13 +94,39 @@ const (
 	IssueNoPrompt    = "the reply is not a JSON object with a prompt field"
 )
 
-// Validate lists what is wrong with a prompt, or nothing. The two constraint
+// Rules is the set of rules a prompt is held to. The device rules exist
+// because a phone in the shot is a generator habit the booth corrects; a
+// source photo that is a selfie is the point of mimic, so mimic does not
+// hold them.
+type Rules struct {
+	Device bool // no phone or camera in the shot, no "selfie", a camera story
+}
+
+// BoothRules hold every prompt photobooth writes.
+var BoothRules = Rules{Device: true}
+
+// SourceRules hold the prompt mimic writes from a source photo: identity,
+// underwear and the solo rule, without the device rules.
+var SourceRules = Rules{}
+
+// Validate lists what is wrong with a prompt, or nothing. The constraint
 // sentences do not count: they state the rules, they do not describe a shot.
-func Validate(prompt string) []string {
+func Validate(prompt string) []string { return BoothRules.Validate(prompt) }
+
+// Validate implements Rules.
+func (r Rules) Validate(prompt string) []string {
 	text := strip(prompt)
 	var issues []string
-	if visibleDevice(text) {
-		issues = append(issues, IssueDevice)
+	if r.Device {
+		if visibleDevice(text) {
+			issues = append(issues, IssueDevice)
+		}
+		if reCameraProp.MatchString(reNegativeCameraProp.ReplaceAllString(text, " ")) {
+			issues = append(issues, IssueCameraProp)
+		}
+		if !reCameraStory.MatchString(text) {
+			issues = append(issues, IssueCameraStory)
+		}
 	}
 	if reThroughUnderwear.MatchString(text) || reInsideUnderwear.MatchString(text) {
 		issues = append(issues, IssueInside)
@@ -117,14 +143,8 @@ func Validate(prompt string) []string {
 	if rePartnerBody.MatchString(reNegativePartner.ReplaceAllString(text, " ")) {
 		issues = append(issues, IssuePartner)
 	}
-	if reCameraProp.MatchString(reNegativeCameraProp.ReplaceAllString(text, " ")) {
-		issues = append(issues, IssueCameraProp)
-	}
 	if overridesIdentity(text) {
 		issues = append(issues, IssueIdentity)
-	}
-	if !reCameraStory.MatchString(text) {
-		issues = append(issues, IssueCameraStory)
 	}
 	if len(strings.Fields(text)) > MaxWords {
 		issues = append(issues, IssueLength)
@@ -151,7 +171,7 @@ func overridesIdentity(text string) bool {
 		reEyeColour.MatchString(text) || reIdentityBoilerplate.MatchString(text)
 }
 
-// strip removes the two constraint sentences.
+// strip removes the constraint sentences.
 func strip(prompt string) string {
 	prompt = strings.ReplaceAll(prompt, PhoneConstraint, " ")
 	return strings.ReplaceAll(prompt, UnderwearConstraint, " ")
@@ -159,19 +179,28 @@ func strip(prompt string) string {
 
 // Repair rewrites the wording that always misleads the image model into the
 // wording that works, without asking the plan model again.
-func Repair(prompt string) string {
+func Repair(prompt string) string { return BoothRules.Repair(prompt) }
+
+// Repair implements Rules.
+func (r Rules) Repair(prompt string) string {
 	out := strings.TrimSpace(prompt)
-	out = reArmLengthSelfie.ReplaceAllString(out, "intimate candid snapshot")
-	out = reMirrorSelfie.ReplaceAllString(out, "mirror reflection portrait")
-	out = reSelfie.ReplaceAllString(out, "candid snapshot")
+	if r.Device {
+		out = reArmLengthSelfie.ReplaceAllString(out, "intimate candid snapshot")
+		out = reMirrorSelfie.ReplaceAllString(out, "mirror reflection portrait")
+		out = reSelfie.ReplaceAllString(out, "candid snapshot")
+	}
 	out = reThroughUnderwear.ReplaceAllString(out, "over the outside of her intact opaque $1")
 	out = reInsideUnderwear.ReplaceAllString(out, "over the outside of her intact opaque $1")
 	return rePulledAside.ReplaceAllString(out, "$1$2 left in place and fully covering")
 }
 
-// Constrain appends the two constraint sentences: the underwear one only
-// when underwear is in the shot and not already described as intact.
-func Constrain(prompt string) string {
+// Constrain appends the constraint sentences of the booth.
+func Constrain(prompt string) string { return BoothRules.Constrain(prompt) }
+
+// Constrain implements Rules: the underwear sentence only when underwear is
+// in the shot and not already described as intact, the phone sentence only
+// where the device rules hold.
+func (r Rules) Constrain(prompt string) string {
 	out := strings.TrimSpace(prompt)
 	if out == "" {
 		return ""
@@ -180,7 +209,10 @@ func Constrain(prompt string) string {
 	if reUnderwear.MatchString(out) && !mentionsNudity(lower) && !alreadyCovered(lower) {
 		out = Append(out, UnderwearConstraint)
 	}
-	return Append(out, PhoneConstraint)
+	if r.Device {
+		out = Append(out, PhoneConstraint)
+	}
+	return out
 }
 
 func mentionsNudity(lower string) bool {
@@ -192,17 +224,12 @@ func alreadyCovered(lower string) bool {
 		strings.Contains(lower, "intact opaque") || strings.Contains(lower, "fully covering")
 }
 
-// Append adds a sentence to a prompt, keeping the full stop between them.
-func Append(prompt, sentence string) string {
-	prompt = strings.TrimSpace(prompt)
-	if last := prompt[len(prompt)-1]; last != '.' && last != '!' && last != '?' {
-		prompt += "."
-	}
-	return prompt + " " + sentence
-}
-
 // Correction is the message that goes back to the plan model with the issues.
-func Correction(issues []string) string {
+func Correction(issues []string) string { return BoothRules.Correction(issues) }
+
+// Correction implements Rules: the device sentences are sent only where the
+// device rules hold.
+func (r Rules) Correction(issues []string) string {
 	var b strings.Builder
 	b.WriteString("Your previous JSON prompt has problems:\n")
 	for _, issue := range issues {
@@ -211,15 +238,27 @@ func Correction(issues []string) string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\nRewrite the JSON object and fix every problem. " +
-		"Neroka's request is a general mood, not a literal shot list: adapt it naturally instead of copying every word. " +
-		"Never use the word selfie. Never put a phone, smartphone, or camera in her hand or anywhere visible in the frame; " +
-		"use a camera propped on furniture with a timer, a laptop webcam, or a candid friend snapshot, and crop the device out of any mirror shot. " +
-		"If underwear appears, it must stay intact, opaque, and fully covering with no holes, cutouts, rips, tears, or pulled-aside fabric; " +
+		"Neroka's wording is a general mood, not a literal shot list: adapt it naturally instead of copying every word. ")
+	if r.Device {
+		b.WriteString("Never use the word selfie. Never put a phone, smartphone, or camera in her hand or anywhere visible in the frame; " +
+			"use a camera propped on furniture with a timer, a laptop webcam, or a candid friend snapshot, and crop the device out of any mirror shot. " +
+			"Never make a camera, DSLR, lens, or tripod a prop she straddles, grinds on, holds, or touches; " +
+			"the camera story is only a sentence about where the camera is placed, cropped out of frame. ")
+	}
+	b.WriteString("If underwear appears, it must stay intact, opaque, and fully covering with no holes, cutouts, rips, tears, or pulled-aside fabric; " +
 		"if a hand is between her thighs, it must rest on the outside of the fabric, never through or inside it. " +
 		"Keep the portrait strictly solo: only Neroka appears, with no partner, no hands/arms/chest/legs from another person, and no implied second body. " +
-		"Never make a camera, DSLR, lens, or tripod a prop she straddles, grinds on, holds, or touches; the camera story is only a sentence about where the camera is placed, cropped out of frame. " +
 		"Keep the identity rules and the requested mood intact. Return only the JSON object.")
 	return b.String()
+}
+
+// Append adds a sentence to a prompt, keeping the full stop between them.
+func Append(prompt, sentence string) string {
+	prompt = strings.TrimSpace(prompt)
+	if last := prompt[len(prompt)-1]; last != '.' && last != '!' && last != '?' {
+		prompt += "."
+	}
+	return prompt + " " + sentence
 }
 
 // ValidRatio reports whether r is one the tools accept.
@@ -361,8 +400,8 @@ func (e *RefusalError) Error() string { return "the prompt model declined the re
 // A transport error or a refusal ends the loop at once; the client has
 // already retried what can be retried. The returned prompt is repaired and
 // valid but not yet constrained: a tool adds what it has to add, then calls
-// Constrain, so the two constraint sentences end the prompt.
-func Refine(ctx context.Context, call Call, messages []nanogpt.Message) (Plan, error) {
+// rules.Constrain, so the constraint sentences end the prompt.
+func Refine(ctx context.Context, call Call, messages []nanogpt.Message, rules Rules) (Plan, error) {
 	chain := slices.Clone(messages)
 	var plan Plan
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
@@ -384,8 +423,8 @@ func Refine(ctx context.Context, call Call, messages []nanogpt.Message) (Plan, e
 				err = errors.New(IssueNoPrompt)
 			}
 		}
-		prompt := Repair(String(fields, "prompt"))
-		issues := Validate(prompt)
+		prompt := rules.Repair(String(fields, "prompt"))
+		issues := rules.Validate(prompt)
 		if err != nil {
 			issues = []string{err.Error()}
 		}
@@ -395,7 +434,7 @@ func Refine(ctx context.Context, call Call, messages []nanogpt.Message) (Plan, e
 			plan.Prompt, plan.Fields = prompt, fields
 			return plan, nil
 		}
-		chain = append(chain, nanogpt.Text("assistant", res.Content), nanogpt.Text("user", Correction(issues)))
+		chain = append(chain, nanogpt.Text("assistant", res.Content), nanogpt.Text("user", rules.Correction(issues)))
 	}
 	return plan, &InvalidPlanError{Issues: plan.Attempts[len(plan.Attempts)-1].Issues}
 }
